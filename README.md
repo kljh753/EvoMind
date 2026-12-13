@@ -6,7 +6,7 @@ EvoMind 研究一个问题。在基础模型参数不变的条件下，Agent 能
 
 例如，修复一个跨会话的代码问题时，Agent 需要找回「只能修改哪几个文件」的原始约束，确认用户当前的测试偏好，再决定是否复用上一次的排查方法。EvoMind 分别用上下文、记忆和技能管理这三类信息。
 
-[快速开始](#快速开始) · [执行流程](#任务执行流程) · [上下文工程](#上下文工程) · [长期记忆](#长期记忆) · [技能学习](#技能学习) · [使用示例](#使用示例) · [测试与评测](#测试与评测)
+[快速开始](#快速开始) · [执行流程](#任务执行流程) · [上下文工程](#上下文工程) · [长期记忆](#长期记忆) · [技能学习](#技能学习)
 
 ## 核心特性
 
@@ -115,63 +115,6 @@ EvoMind 将文本记忆分为事实、偏好和经验。新库默认关闭自动
 3. **验证与回退。** [独立验证](src/skills/gate.py)在相同任务上比较候选与当前版本或无技能基线，检查答案、工具和开销。V1 支持精确答案及合成只读索引。回放通过不会获得真实验证标记。启用需人工确认，恢复旧版会生成新的待审候选。
 
 ![技能从任务经验生成候选、独立评估、启用与回退的演化流程](docs/images/skill-evolution-loop.png)
-
-## 使用示例
-
-**跨会话记忆。** 用合成回复生成一条候选，在会话 A 确认，再从 B 查询答案与来源。
-
-```sh
-python -m evomind --db private/replay.sqlite3 --session A chat --memory-candidates --replay examples/memory-candidates-replay.json "我这学期研究图检索。"
-python -m evomind --db private/replay.sqlite3 --session A chat "确认记住"
-python -m evomind --db private/replay.sqlite3 --session B ask "学期研究方向" --explain
-```
-
-**在 Web 中续作。** 在设置中选择「每条先审核」与「自动提供 + 按需检索」。在回答下保存检查点，授权来源回合并填写约束原话。在同项目会话输入「继续任务 #编号」，将编号换为实际任务号。
-
-### 可选的隔离执行
-
-`--read-root` 授予只读权限，`--work-root` 允许创建和精确编辑文本，仅指向专用副本。Web 还需逐轮选择工具。`run_shell` 只解析有限的只读命令。运行 Python 或 `unittest` 需同时提供 `--work-root` 和 `--wasi-python`。
-
-下载 [CPython WASI 3.13.15](https://github.com/brettcannon/cpython-wasi-build/releases/tag/v3.13.15) 的原始 ZIP 到 `private/`。以下演示会校验解释器摘要，在只读快照中执行修复前后的单测。
-
-```sh
-python -m pip install -e ".[sandbox]"
-python examples/v1_demo.py --wasi-python private/python-3.13.15-wasi_sdk-24.zip
-```
-
-## 测试与评测
-
-以下为 Windows、Python 3.13.5 下的工程回归和合成题集结果。离线评测未调用真实模型。
-
-| 项目 | 实测结果 |
-| --- | --- |
-| [工程回归](tests/) | 配置媒体依赖和 WASI 后，271 项通过 |
-| [Runtime](benchmarks/runtime-v1.json) | 工具额度 2 次时 5/6，3 次时 6/6 |
-| [记忆问答](benchmarks/memory-v1.json) | 两条窗口 6/12，长期记忆 12/12 |
-| [文本检索](benchmarks/memory-text-retrieval-v1.json) | Hit@1 关键词 12/20，BM25、稀疏向量、融合各 13/20。四组 Recall@6 均为 17/22 |
-| [技能复用原型](benchmarks/skill-reuse-v1.json) | 无技能、静态技能、轨迹提取各 6/6，各 12 次工具分派，未观察到收益 |
-
-```sh
-python -m pip install -e ".[test,media]"
-python -m pytest -q -p no:cacheprovider
-python -m evomind.evaluation.memory_eval
-python benchmarks/run_memory_text_retrieval.py --method hybrid
-```
-
-完整隔离测试还需安装 `sandbox` 依赖并将 `EVOMIND_WASI_PYTHON` 指向上述 ZIP。未配置时对应测试会跳过。
-
-## 路线图
-
-- **Planned**　用 LongMemEval 和 Terminal-Bench 分别评测长期记忆与终端任务，尚无公开成绩。
-- **Planned**　在未参与技能提取的任务上评估迁移效果，记录压缩、复盘与验证的实际成本。
-
-## 致谢
-
-EvoMind 的运行时和三个核心系统按本项目接口独立实现。以下工作提供了设计参考。
-
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的事件与工作视图、[Deep Agents](https://github.com/langchain-ai/deepagents) 的工具结果外部化和 [SoL-Pi](https://arxiv.org/abs/2609.20519) 的压缩成本分析。
-- [Hindsight](https://github.com/hindsightai/hindsight) 的混合检索与 [TransMem](https://arxiv.org/abs/2611.10683) 的记忆状态演化。
-- [AutoSkill](https://github.com/ECNU-ICALK/AutoSkill) 的经验提炼、[Hermes Agent](https://github.com/NousResearch/hermes-agent) 的渐进加载和 [SkillOpt](https://github.com/microsoft/SkillOpt) 的验证式优化。
 
 ## 许可证
 
