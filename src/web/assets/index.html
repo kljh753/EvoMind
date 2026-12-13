@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff"><title>EvoMind · 个人对话</title>
+  <link rel="stylesheet" href="/client.css"><script defer src="/common.js"></script><script defer src="/sidebar.js"></script><script defer src="/markdown-it.min.js"></script><script defer src="/katex.min.js"></script><script defer src="/highlight.min.js"></script><script defer src="/render.js"></script><script defer src="/stream.js"></script><script defer src="/inspector.js"></script><script defer src="/client.js"></script>
+</head>
+<body>
+  <aside>
+    <!-- workspace-nav -->
+  </aside>
+  <main>
+    <header class="work-header">
+      <div class="work-title"><small id="breadcrumb" hidden></small><h1 id="title">对话</h1></div>
+      <div class="header-actions">
+        <button id="current-actions" type="button" class="icon-button" aria-label="当前对话操作" aria-haspopup="menu" aria-expanded="false" hidden data-icon="more"></button>
+        <button id="inspect" type="button" class="text-action" aria-expanded="false" aria-controls="inspector">记忆观察</button>
+      </div>
+    </header>
+    <section id="scroll" aria-label="对话记录"><div class="feed">
+      <div id="start-view" hidden>
+        <div class="start-heading"><div id="start-icon" hidden data-icon="folder"></div><h2 id="start-title">新对话</h2></div>
+        <div id="start-composer"></div>
+        <section id="project-home" hidden><h3>项目对话</h3><div id="project-chats"></div></section>
+      </div>
+      <button id="older" hidden>查看更早的消息</button><div id="items"></div><div id="outgoing" hidden></div><div id="pending" hidden></div>
+    </div></section>
+    <div id="chat-composer"><button id="jump-latest" type="button" hidden>返回底部 ↓</button><div class="bottom" id="composer-wrap"><form id="composer">
+      <label for="message" class="sr">你的消息</label><textarea id="message" rows="2" maxlength="12000" placeholder="输入消息…"></textarea>
+      <div id="draft-media"></div>
+      <div class="composer-bar">
+        <label class="attachment-button" data-icon="attach"><span class="sr">添加附件</span><input id="attach" type="file" aria-label="添加附件" multiple accept="image/png,image/jpeg,image/webp,audio/wav,video/mp4"></label>
+        <a id="model-link" href="/settings" data-destination="/settings"><span id="mode">正在连接</span></a>
+        <details class="composer-options" id="composer-options"><summary>本轮选项</summary><div class="composer-menu">
+          <label><input type="checkbox" id="session-only">仅用当前对话</label>
+          <label id="tool-scope-field" hidden>本轮工具<select id="tool-scope"><option value="">会话与记忆</option></select></label>
+          <label id="media-share" hidden><input id="share-media" type="checkbox">允许本轮向 DeepSeek 发送附件图片和视频采样帧</label>
+        </div></details>
+        <span class="composer-spacer"></span>
+        <button type="button" id="stop" class="icon-button" aria-label="停止生成" title="停止生成" hidden data-icon="stop"></button>
+        <button id="send" type="submit" aria-label="发送 ↑" title="发送" data-icon="send"></button>
+      </div>
+    </form><p id="notice" role="status" aria-live="polite"></p></div></div>
+  </main>
+  <section id="inspector" hidden aria-label="记忆观察">
+    <header><h2>记忆观察</h2><button id="close-inspect" type="button">关闭</button></header>
+    <div class="inspector-controls">
+      <label for="inspect-turn">观察回合</label><select id="inspect-turn"></select>
+      <nav id="inspect-tabs" aria-label="观察内容">
+        <button type="button" data-view="overview" aria-pressed="true" aria-controls="inspection">记忆概览</button>
+        <button type="button" data-view="retrieval" aria-pressed="false" aria-controls="inspection">检索过程</button>
+        <button type="button" data-view="sources" aria-pressed="false" aria-controls="inspection">来源依据</button>
+      </nav>
+    </div>
+    <div id="inspection"></div>
+  </section>
+</body></html>

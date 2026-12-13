@@ -1,0 +1,25 @@
+{
+  "version": "memory-transfer-v1",
+  "events": [
+    {"date":"2026-02-01","session":"setup","topic":"偏好编辑器","value":"Zed","type":"preference"},
+    {"date":"2026-02-02","session":"lab","topic":"研究方向","value":"机器人导航","type":"plan"},
+    {"date":"2026-02-03","session":"lab","topic":"研究方向备注","value":"先做基线","type":"fact"},
+    {"date":"2026-02-04","session":"setup","topic":"常用语言","value":"Python","type":"fact"},
+    {"date":"2026-02-05","session":"lab","note":"下个月也许去杭州"},
+    {"date":"2026-02-06","session":"travel","topic":"偏好编辑器","value":"Helix","type":"preference"},
+    {"date":"2026-02-07","session":"lab","topic":"组会地点","value":"A204","type":"fact"},
+    {"date":"2026-02-08","session":"lab","note":"会前带上草稿"}
+  ],
+  "cases": [
+    {"id":"same-session","session":"lab","query":"组会地点在哪？","expected":["A204"],"sources":[7]},
+    {"id":"updated-in-other-session","session":"setup","query":"偏好编辑器","expected":["Helix"],"sources":[6]},
+    {"id":"history-from-new-session","session":"new","query":"当时的偏好编辑器","at":"2026-02-04T22:00:00+08:00","expected":["Zed"],"sources":[1]},
+    {"id":"before-creation","session":"lab","query":"组会地点","at":"2026-02-05T12:00:00Z","expected":[],"sources":[]},
+    {"id":"topic-in-long-question","session":"new","query":"可以告诉我常用语言是什么吗","expected":["Python"],"sources":[4]},
+    {"id":"paraphrased-editor","session":"new","query":"我现在用什么软件写代码？","expected":["Helix"],"sources":[6]},
+    {"id":"paraphrased-location","session":"lab","query":"实验室碰头在哪个房间？","expected":["A204"],"sources":[7]},
+    {"id":"specific-nested-topic","session":"new","query":"研究方向备注是什么？","expected":["先做基线"],"sources":[3]},
+    {"id":"negative-question","session":"travel","query":"我明确排除过哪些偏好编辑器？","expected":[],"sources":[]},
+    {"id":"unconfirmed-destination","session":"lab","query":"出差目的地","expected":[],"sources":[]}
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "version": "memory-paraphrase-v1",
+  "events": [
+    {"date":"2026-04-01","session":"lab","topic":"组会地点","value":"南楼 B305","type":"fact"},
+    {"date":"2026-04-02","session":"setup","topic":"偏好编辑器","value":"Zed","type":"preference"},
+    {"date":"2026-04-03","session":"reading","topic":"阅读重点","value":"SQLite 查询计划","type":"plan"},
+    {"date":"2026-04-04","session":"work","topic":"交付日期","value":"周五","type":"fact"},
+    {"date":"2026-04-05","session":"lab","topic":"组会时间","value":"周三上午","type":"fact"},
+    {"date":"2026-04-06","session":"office","topic":"偏好编辑器","value":"Neovim","type":"preference"}
+  ],
+  "cases": [
+    {"id":"editor-tool","session":"review","query":"我平时写代码用哪个软件？","expected":["Neovim"],"sources":[6]},
+    {"id":"editor-application","session":"review","query":"请问我编程时用什么工具？","expected":["Neovim"],"sources":[6]},
+    {"id":"editor-historical","session":"review","query":"我平常用什么软件写程序？","at":"2026-04-03T12:00:00Z","expected":["Zed"],"sources":[2]},
+    {"id":"meeting-where","session":"review","query":"课题组例会在哪里开？","expected":["南楼 B305"],"sources":[1]},
+    {"id":"meeting-room","session":"review","query":"我们组开会用哪间会议室？","expected":["南楼 B305"],"sources":[1]},
+    {"id":"reading-now","session":"review","query":"我最近重点在读什么文章？","expected":["SQLite 查询计划"],"sources":[3]},
+    {"id":"reading-topic","session":"review","query":"我目前主要看哪篇论文？","expected":["SQLite 查询计划"],"sources":[3]},
+    {"id":"handoff","session":"review","query":"答应客户哪天交货？","expected":["周五"],"sources":[4]},
+    {"id":"indirect-reading","session":"review","query":"我床头翻到一半的是哪本？","expected":["SQLite 查询计划"],"sources":[3]},
+    {"id":"literal-time","session":"review","query":"组会时间是什么？","expected":["周三上午"],"sources":[5]},
+    {"id":"other-owner","session":"review","query":"我同事平时写代码用哪个软件？","expected":[],"sources":[]},
+    {"id":"excluded-editor","session":"review","query":"我不愿意用什么软件写程序？","expected":[],"sources":[]},
+    {"id":"editor-price","session":"review","query":"我写代码用的软件多少钱？","expected":[],"sources":[]},
+    {"id":"meeting-when","session":"review","query":"课题组例会什么时候开？","expected":["周三上午"],"sources":[5]},
+    {"id":"other-meeting","session":"review","query":"董事会例会在哪里开？","expected":[],"sources":[]},
+    {"id":"cancelled-room","session":"review","query":"我们组开会不用哪间会议室？","expected":[],"sources":[]},
+    {"id":"reading-author","session":"review","query":"我最近读的文章作者是谁？","expected":[],"sources":[]},
+    {"id":"reading-next","session":"review","query":"我下个月打算读哪篇论文？","expected":[],"sources":[]},
+    {"id":"before-first-record","session":"review","query":"课题组例会在哪里开？","at":"2026-03-30T12:00:00Z","expected":[],"sources":[]},
+    {"id":"compound-unknown","session":"review","query":"我平时写代码用哪个软件的插件？","expected":[],"sources":[]}
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "version": "memory-v1",
+  "events": [
+    {"date":"2026-01-01","session":"reading","topic":"阅读重点","value":"ReAct","type":"plan"},
+    {"date":"2026-01-02","session":"work","topic":"编辑器","value":"Vim","type":"preference"},
+    {"date":"2026-01-03","session":"reading","topic":"输出语言","value":"中文","type":"preference"},
+    {"date":"2026-01-04","session":"planning","topic":"阅读重点","value":"LongMemEval","type":"plan"},
+    {"date":"2026-01-05","session":"work","note":"Rust 看起来很有意思，下次再试"},
+    {"date":"2026-01-06","session":"work","topic":"演示日期","value":"周五","type":"fact"},
+    {"date":"2026-01-07","session":"work","note":"今天复查了项目索引"},
+    {"date":"2026-01-08","session":"work","topic":"临时计划","value":"草稿A","type":"plan"},
+    {"date":"2026-01-09","session":"work","forget":"临时计划"}
+  ],
+  "cases": [
+    {"id":"new-session","session":"review","query":"阅读重点是什么？","expected":["LongMemEval"],"sources":[4]},
+    {"id":"own-old-version","session":"reading","query":"当前的阅读重点","expected":["LongMemEval"],"sources":[4]},
+    {"id":"original-at-time","session":"reading","query":"阅读重点","at":"2026-01-01T23:00:00Z","expected":["ReAct"],"sources":[1]},
+    {"id":"cross-session-at-time","session":"review","query":"阅读重点","at":"2026-01-03T23:00:00Z","expected":["ReAct"],"sources":[1]},
+    {"id":"before-first-write","session":"review","query":"阅读重点","at":"2025-12-31T23:00:00Z","expected":[],"sources":[]},
+    {"id":"window-eviction","session":"work","query":"我的编辑器","expected":["Vim"],"sources":[2]},
+    {"id":"recent-local","session":"work","query":"演示日期是哪天","expected":["周五"],"sources":[6]},
+    {"id":"cross-session-language","session":"planning","query":"输出语言","expected":["中文"],"sources":[3]},
+    {"id":"unconfirmed-note","session":"work","query":"编程语言","expected":[],"sources":[]},
+    {"id":"forgotten","session":"work","query":"临时计划","expected":[],"sources":[]},
+    {"id":"budget-too-small","session":"planning","query":"阅读重点","budget":12,"abstention":"相关证据超出当前上下文预算，无法回答。","expected":[],"sources":[]},
+    {"id":"lexical-miss","session":"review","query":"最近主要在看哪篇文章？","expected":["LongMemEval"],"sources":[4]}
+  ]
+}

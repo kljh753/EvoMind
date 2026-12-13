@@ -1,0 +1,4 @@
+[
+  {"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"可以，我们可以围绕图检索安排本学期的阅读。"}}]},
+  {"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"candidates\":[{\"type\":\"plan\",\"topic\":\"学期研究方向\",\"value\":\"这学期研究图检索\",\"quote\":\"我这学期研究图检索。\"}]}"}}]}
+]

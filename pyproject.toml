@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "evomind"
+version = "0.0.1"
+description = "A local personal agent harness with memory, tools, and reusable skills"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["PyYAML>=6.0.2,<7"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+media = ["Pillow>=10", "av>=14"]
+sandbox = ["wasmtime==51.0.0"]
+
+[tool.setuptools.package-dir]
+evomind = "src"
+
+[tool.setuptools.package-data]
+"evomind.web" = ["assets/*.html", "assets/*.css", "assets/*.js", "assets/*.LICENSE"]

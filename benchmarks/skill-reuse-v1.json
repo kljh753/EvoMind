@@ -1,0 +1,12 @@
+{
+  "version": "skill-reuse-v1",
+  "training": {"project":"E17","paper":"P19","author":"林悦"},
+  "cases": [
+    {"id":"new-project","project":"L11","paper":"R81","author":"周棠"},
+    {"id":"another-project","project":"L12","paper":"R90","author":"许斐"},
+    {"id":"relinked","project":"L11","paper":"R94","author":"韩舒"},
+    {"id":"unknown-project","project":"L13","paper":null,"author":null},
+    {"id":"unindexed-paper","project":"L14","paper":"R96","author":null},
+    {"id":"retry","project":"L15","paper":"R97","author":"方恬","stale_once":true}
+  ]
+}

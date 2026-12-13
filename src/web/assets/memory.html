@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>记忆中心 · EvoMind</title><link rel="stylesheet" href="/client.css"><script defer src="/common.js"></script><script defer src="/sidebar.js"></script><script defer src="/memory.js"></script></head>
+<body class="memory-page desk"><aside><!-- workspace-nav --></aside><main><header><h1>记忆中心</h1><div class="buttons"><a id="privacy" href="/settings">隐私设置</a><a id="back" href="/">返回对话</a></div></header>
+<div class="memory-content"><nav id="memory-tabs" aria-label="记忆中心分区"></nav><p id="notice" role="status"></p>
+<section id="confirmed"><h2>确认记忆</h2><p id="memory-overview" class="hint"></p>
+<input id="search" type="search" aria-label="搜索主题、内容或适用条件" placeholder="搜索主题、内容或适用条件">
+<div class="history-filters">
+  <label>记忆类型<select id="memory-kind"><option value="">所有类型</option><option value="fact">事实</option><option value="preference">偏好</option><option value="experience">经验</option><option value="plan">兼容计划</option></select></label>
+  <label>作用域<select id="memory-scope"></select></label>
+  <label>适用条件<select id="memory-condition"></select></label>
+  <label>状态<select id="memory-status"><option value="">全部状态</option><option value="active">有效</option><option value="disabled">已停用</option><option value="expired">已到期</option><option value="invalidated">已失效</option></select></label>
+</div><div id="memories"></div>
+<details id="memory-views"><summary>当前会话的 Markdown 视图</summary><h3>MEMORY.md</h3><pre id="memory-markdown"></pre><h3>preferences.md</h3><pre id="preferences-markdown"></pre></details>
+<details id="search-hits"><summary>当前会话的检索命中</summary>
+  <p class="hint">最近 30 条可查看的命中。每条对应一次 memory_search 回执实际返回的记忆版本。</p>
+  <ul id="search-hit-list"></ul>
+</details>
+<h2>当前会话待审核</h2><div id="reviews"></div></section>
+<section id="history" hidden><h2>历史记录</h2><div class="history-filters"><label>项目<select id="history-project"></select></label><label>会话<select id="history-session"></select></label>
+<label>从（UTC）<input type="date" id="since"></label><label>至（UTC）<input type="date" id="until"></label></div><div id="original-rows"></div><button id="next-page" hidden>下一页</button></section>
+<section id="media" hidden><h2>会话附件</h2>
+  <input id="media-search" type="search" aria-label="搜索文件名、描述或转录" placeholder="搜索文件名、描述或转录">
+  <div class="history-filters"><label>媒体类型<select id="media-kind"><option value="">全部类型</option><option value="image">图片</option><option value="audio">音频</option><option value="video">视频</option></select></label>
+  <label>所属项目<select id="media-project"><option value="">所有项目</option><option value="0">未分组</option></select></label></div>
+  <div id="media-list"></div></section></div></main></body></html>

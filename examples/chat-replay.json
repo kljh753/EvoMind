@@ -1,0 +1,6 @@
+[
+  {"choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [
+    {"type": "function", "id": "demo-query", "function": {"name": "get_project", "arguments": "{\"project_id\":\"E17\"}"}}
+  ]}}]},
+  {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "项目 E17 的关联论文编号是 P19。"}}]}
+]

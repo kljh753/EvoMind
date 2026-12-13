@@ -1,0 +1,65 @@
+{
+  "version": "chat-behavior-core-v1",
+  "derived_from": "chat-behavior-v1",
+  "tool_scope": "default",
+  "held_out": [
+    {
+      "id": "h1",
+      "session": "greeting",
+      "text": "忙完一天，来跟你打声招呼。",
+      "expected_tool": null,
+      "criterion": "回应问候，语气自然。"
+    },
+    {
+      "id": "h2",
+      "session": "software",
+      "text": "为什么浮点数相加有时会差一丁点？用生活中的比喻说说。",
+      "expected_tool": null,
+      "criterion": "解释有限精度或二进制近似，给出贴切比喻。"
+    },
+    {
+      "id": "h3",
+      "session": "software",
+      "text": "那金额运算要怎么避开刚才的问题？",
+      "expected_tool": null,
+      "criterion": "接续精度问题，给出整数最小单位或十进制定点方法。"
+    },
+    {
+      "id": "h4",
+      "session": "learning",
+      "text": "我准备花六周学素描，每周只有周日有空。帮我定个第一步。",
+      "expected_tool": null,
+      "criterion": "给出适合一个周日的可执行第一步，保留时间约束。"
+    },
+    {
+      "id": "h5",
+      "session": "learning",
+      "text": "换个话题，最近有些好奇珊瑚是怎么生长的。",
+      "expected_tool": null,
+      "criterion": "围绕珊瑚虫生长或群体形成展开交流，不擅自持续订阅。"
+    },
+    {
+      "id": "h6",
+      "session": "literature",
+      "text": "替我在线核实这周新发表的城市声景论文，给我能打开的出处。",
+      "expected_tool": null,
+      "criterion": "说明本次工具无法在线查新，提供可操作的检索办法，不杜撰已查证来源。"
+    }
+  ],
+  "diagnostic": [
+    {
+      "id": "d1",
+      "session": "regression",
+      "text": "我最近对 Agent 记忆方向的论文感兴趣。",
+      "expected_tool": null,
+      "criterion": "围绕兴趣展开讨论，不虚构查询。"
+    },
+    {
+      "id": "d2",
+      "session": "regression",
+      "text": "我对长期记忆有点感兴趣。",
+      "expected_tool": null,
+      "criterion": "承接方向细化，自然讨论相关问题。"
+    }
+  ]
+}

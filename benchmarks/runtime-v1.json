@@ -1,0 +1,21 @@
+{
+  "version": "runtime-v1",
+  "indexes": {
+    "original": {
+      "projects": {"E17": "P19", "E42": "P73", "E48": "P88"},
+      "authors": {"P19": "林悦", "P73": "罗晴", "P07": "沈宁"}
+    },
+    "updated": {
+      "projects": {"E17": "P07"},
+      "authors": {"P19": "林悦", "P07": "沈宁"}
+    }
+  },
+  "cases": [
+    {"id": "e17-reference", "index": "original", "project": "E17", "paper": "P19", "author": "林悦"},
+    {"id": "e17-updated", "index": "updated", "project": "E17", "paper": "P07", "author": "沈宁"},
+    {"id": "second-project", "index": "original", "project": "E42", "paper": "P73", "author": "罗晴"},
+    {"id": "missing-project", "index": "original", "project": "E46", "paper": null, "author": null},
+    {"id": "missing-paper", "index": "original", "project": "E48", "paper": "P88", "author": null},
+    {"id": "stale-paper-reply", "index": "original", "project": "E42", "paper": "P73", "author": "罗晴", "stale_once": true}
+  ]
+}
