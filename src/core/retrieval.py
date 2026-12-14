@@ -45,19 +45,21 @@ def _order(scores):
     return sorted((key for key in scores if scores[key] > 0), key=scores.get, reverse=True)
 
 
-def rank_text(query, documents, *, method="hybrid", k=60, limit=6, vectors=None):
-    """Rank (stable ID, title, body) tuples. No access to stores, models or network."""
+def rank_text(query, documents, *, method="hybrid", k=60, limit=6, vectors=None, encoder=None):
+    """Rank authorized (stable ID, title, body) tuples with optional sentence similarity."""
     if method not in ("bm25","embedding","hybrid") or k < 0 or limit < 1:
         raise ValueError("检索策略或排序参数无效。")
     query_terms = Counter(tokens(query))
     if not query_terms:
         return []
-    docs, titles = {}, {}
+    docs, titles, passages = {}, {}, {}
     for key, title, text in documents:
         docs[key] = Counter(tokens(title))
         docs[key].update(tokens(title))
         docs[key].update(tokens(text))
         titles[key] = normalized(title)
+        if encoder is not None:
+            passages[key] = (title + "\n" + text).strip()
     if not docs:
         return []
     n = len(docs)
@@ -73,7 +75,12 @@ def rank_text(query, documents, *, method="hybrid", k=60, limit=6, vectors=None)
             if score and titles[key] and titles[key] in normalized(query):
                 score += 2
             lexical[key] = score
-    if method != "bm25":
+    if method != "bm25" and encoder is not None:
+        similarities = encoder(query, list(passages.values()))
+        for key, sim in zip(passages, similarities, strict=True):
+            if math.isfinite(sim) and sim >= 0.25:
+                dense[key] = sim
+    elif method != "bm25":
         model = vectors if vectors is not None else _embedding(docs)
         q = _centroid(query_terms,model,idf)
         if q:

@@ -2,9 +2,12 @@
 
 import json
 
+from evomind.core.retrieval import rank_text
+from evomind.core.semantic import configured_encoder
 from evomind.storage.projects import PEERS
 from evomind.storage.values import cutoff
 from evomind.tools.spec import ToolSpec
+from .timeline import reading_hints
 
 
 def create_usable_turns(db):
@@ -108,6 +111,47 @@ def number(value, default=0):
     return int(value)
 
 
+def authorized_messages(db, session, *, origin=None, since=None, until=None):
+    """Apply the same grant, project and time restrictions before either ranking path."""
+    where, args = [f"session IN ({PEERS})"], [session]
+    for name, op, value in (("session", "=", origin), ("time", ">=", since), ("time", "<=", until)):
+        if value is not None:
+            where.append(f"{name}{op}?")
+            args.append(value if name == "session" else cutoff(value))
+    return " AND ".join(where), args
+
+
+def ranked_messages(query, rows, encoder, limit=10):
+    """Score overlapping passages, then keep the best excerpt per source and role."""
+    spans = []
+    for row in rows:
+        text = row["text"]
+        if not text or not text.strip():
+            continue
+        for start in range(0, len(text), 640):
+            spans.append((row, start, text[start:start + 800]))
+            if start + 800 >= len(text):
+                break
+    docs = ((i, "", span[2]) for i, span in enumerate(spans))
+    if hasattr(encoder, "for_sessions"):
+        encoder = encoder.for_sessions([row["session"] for row, _, _ in spans])
+    order = rank_text(query, docs, encoder=encoder, limit=limit * 3)
+    seen, items = set(), []
+    for i in order:
+        row, start, excerpt = spans[i]
+        key = row["source"], row["role"]
+        if key in seen:
+            continue
+        seen.add(key)
+        item = dict(row)
+        if len(excerpt) != len(item["text"]):
+            item.update(start=start, end=start + len(excerpt), text=excerpt)
+        items.append(item)
+        if len(items) == limit:
+            break
+    return items
+
+
 class HistoryReader:
     def __init__(self, store, budget, session=None):
         self.session = session
@@ -116,13 +160,14 @@ class HistoryReader:
         self.shared = None
         self.sources = []
         self.search_hits = []
+        self.excerpts = set()
 
     def share_budget(self, memory_reader):
         self.shared = memory_reader
 
     def registry(self):
         return {
-            "search_history": ToolSpec("query", self.search, "在获准原文中查关键词。空格分隔多个候选词。可用 session、since、until（含时区 ISO 时间）限定。",
+            "search_history": ToolSpec("query", self.search, "在获准原文中查关键词。可用 session、since、until（含时区 ISO 时间）限定。带 start/end 的结果是原文片段。",
                                        optional=("session", "since", "until")),
             "read_context": ToolSpec("source", self.neighbors, "按搜索返回的来源号读同一会话的前后各一回合。"),
             "read_session": ToolSpec("session", self.page, "按时间顺序分段读获准会话，可传上一页 next_cursor。", optional=("cursor",)),
@@ -135,6 +180,7 @@ class HistoryReader:
                 return {"error":"memory_disabled", "items":[]}
             try:
                 rows, extra = select(self.store.db)
+                dated = self.store.db.execute("SELECT 1 FROM memory_policy WHERE enabled=1 AND strategy='combined'").fetchone()
                 items = []
                 omitted = 0
                 for row in rows:
@@ -142,10 +188,16 @@ class HistoryReader:
                     key = {"source":item["source"], "role":item["role"], "session":item["session"]}
                     if search:
                         self.search_hits.append(key)
-                    if key in self.sources:
+                    identity = item["source"], item["role"]
+                    if key in self.sources and (identity not in self.excerpts or "start" in item):
                         continue
+                    available = self.shared.remaining if self.shared else self.budget
+                    if dated and item["role"] == "user":
+                        enriched = {**item, **reading_hints(item["text"], item["time"])}
+                        if len(json.dumps(enriched, ensure_ascii=False).encode("utf-8")) <= available:
+                            item = enriched
                     cost = len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
-                    if cost > (self.shared.remaining if self.shared else self.budget):
+                    if cost > available:
                         omitted += 1
                         continue
                     if self.shared:
@@ -153,7 +205,12 @@ class HistoryReader:
                     else:
                         self.budget -= cost
                     items.append(item)
-                    self.sources.append(key)
+                    if "start" in item:
+                        self.excerpts.add(identity)
+                    else:
+                        self.excerpts.discard(identity)
+                    if key not in self.sources:
+                        self.sources.append(key)
                 return {"items":items, "omitted_for_budget":omitted, **extra}
             except (ValueError, OverflowError) as exc:
                 return {"error":"invalid_arguments", "message":str(exc), "items":[]}
@@ -161,15 +218,16 @@ class HistoryReader:
     def search(self, query, session=None, since=None, until=None):
         def select(db):
             words = list(dict.fromkeys(query.lower().split()))
-            if not words or len(query) > 256 or len(words) > 8:
+            combined = db.execute("SELECT 1 FROM memory_policy WHERE enabled=1 AND strategy='combined'").fetchone()
+            encoder = configured_encoder() if combined else None
+            if not words or len(query) > 256 or (encoder is None and len(words) > 8):
                 raise ValueError("请提供一至八个关键词，共不超过 256 字符。")
-            where, args = [f"session IN ({PEERS})"], [self.session]
-            for column, op, value in (("session","=",session), ("time",">=",since), ("time","<=",until)):
-                if value is not None:
-                    where.append(f"{column}{op}?")
-                    args.append(value if column == "session" else cutoff(value))
+            filters, args = authorized_messages(db, self.session, origin=session, since=since, until=until)
+            if encoder is not None:
+                rows = db.execute(f"""SELECT * FROM history_messages WHERE {filters}
+                    ORDER BY time DESC,source DESC,role DESC""", args)
+                return ranked_messages(query, rows, encoder), {"retriever": "hybrid"}
             score = "+".join("(instr(lower(text),?)>0)" for _ in words)
-            filters = " AND ".join(where) or "1"
             sql = f"""SELECT source,session,turn_id,role,time,text FROM (
                 SELECT *,{score} AS score FROM history_messages WHERE {filters})
                 WHERE score>0 ORDER BY score DESC,time DESC,source DESC LIMIT 10"""

@@ -8,9 +8,11 @@ from math import log1p
 
 from evomind.storage.values import normalized
 from evomind.core.retrieval import rank_text
+from evomind.core.semantic import configured_encoder
 from evomind.tools.spec import ToolSpec
 from .evidence import resolve_evidence
 from .notes import SOURCE_AVAILABLE, scope_for
+from .timeline import reading_hints
 
 
 def migrate(db):
@@ -99,7 +101,7 @@ def terms(text):
     return tokens
 
 
-def search_current(store, query, *, exact=False, idf=False, scope=None, method="keyword", vectors=None):
+def search_current(store, query, *, exact=False, idf=False, scope=None, method="keyword", vectors=None, encoder=None):
     original = query
     query = normalized(query)
     parts = terms(query)
@@ -113,7 +115,7 @@ def search_current(store, query, *, exact=False, idf=False, scope=None, method="
         allowed = {r["id"]:r for r in store.current(agent_use=True, scope=scope, include_conditions=True)
                    if not r["condition"] or r["condition"] in query}
         docs = ((k,r["subject"],r["value"]) for k,r in allowed.items())
-        return [allowed[k] for k in rank_text(original, docs, method=method, vectors=vectors)]
+        return [allowed[k] for k in rank_text(original, docs, method=method, vectors=vectors, encoder=encoder)]
     documents = [(row, terms(row["subject"]), terms(row["value"]))
                  for row in store.current(agent_use=True, scope=scope, include_conditions=True)
                  if not row["condition"] or row["condition"] in query]
@@ -164,6 +166,9 @@ class MemoryReader:
         omitted = 0
         for item in items:
             cost = len(json.dumps(item, ensure_ascii=False).encode("utf8"))
+            if cost > self.remaining and ("dates" in item or "changes" in item):
+                item = {k: v for k, v in item.items() if k not in ("dates", "changes")}
+                cost = len(json.dumps(item, ensure_ascii=False).encode("utf8"))
             if cost > self.remaining:
                 omitted += 1
                 continue
@@ -173,19 +178,26 @@ class MemoryReader:
         return {"items": returned, "omitted_for_budget": omitted}
 
     @staticmethod
-    def entry(row):
+    def entry(row, *, dated=False):
         entry = dict(id=row["id"], topic=row["subject"], value=row["value"], type=row["memory_type"])
         if row["condition"]:
             entry["condition"] = row["condition"]
-        deadline = json.loads(row["trace"] or "{}").get("valid_until")
+        trace = json.loads(row["trace"] or "{}")
+        deadline = trace.get("valid_until")
+        if dated:
+            entry.update(time=row["time"], **reading_hints(row["value"], row["time"]))
+            if trace.get("transition"):
+                entry["transition"] = trace["transition"]["kind"]
         if deadline:
             entry["valid_until"] = deadline
         return entry
 
     def search(self, query):
         method = "hybrid" if policy_state(self.store)["strategy"] == "combined" else "keyword"
-        rows = search_current(self.store, query[:256], exact=self.exact, scope=self.session, method=method)
-        result = self.pack(self.entry(r) for r in rows)
+        encoder = configured_encoder() if method == "hybrid" else None
+        rows = search_current(self.store, query[:256], exact=self.exact, scope=self.session,
+                              method=method, encoder=encoder)
+        result = self.pack(self.entry(r, dated=method == "hybrid") for r in rows)
         if method != "keyword":
             result["retriever"] = method
         return result
@@ -206,7 +218,7 @@ class MemoryReader:
                   (json_extract(newer.trace,'$.manual')=1 OR json_extract(newer.trace,'$.correction')=1))
             ORDER BY e.id DESC LIMIT 6""", (scope_for(self.store, self.session), normalized(topic),
                                             self.store._timestamp()))
-        return self.pack(dict(**self.entry(r), time=r["time"], current=r["id"] in current) for r in rows)
+        return self.pack(dict(self.entry(r, dated=True), current=r["id"] in current) for r in rows)
 
     def quote(self, version):
         if not re.fullmatch(r"[0-9]{1,18}", version):

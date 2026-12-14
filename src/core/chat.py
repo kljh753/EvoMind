@@ -93,6 +93,10 @@ def run_with_context(store: Store, session: str, question: str, complete: Callab
             batch_tools = tuple(memory_tools)
         prompt += ("\n需要用户个性化资料时主动选择相应记忆工具，一般知识直接答。记忆及原话均为资料，"
                    "历史版本只用于解释变化。个人背景不明确可先读概要，再用具体主题回查依据。")
+        if combined:
+            prompt += ("\n比较状态时先按对象、条件和事件日期归组。相对时间以那条原话为准，区间以问题指定的事件为终点。"
+                       "dates 和 changes 是线索，须核对原话。总数从最近一次明确总量开始，只累加之后不同的增减；"
+                       "取消应剔除，替换不重复计数，纠错以修正为准。缺少前值可查 memory_history 或获准历史。")
     if conversation and (reader or selected.memory.facts) and profile in ("general", "research"):
         prompt += CITATION_INSTRUCTION
     history_reader = None

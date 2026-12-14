@@ -6,6 +6,8 @@ EvoMind 研究一个问题。在基础模型参数不变的条件下，Agent 能
 
 例如，修复一个跨会话的代码问题时，Agent 需要找回「只能修改哪几个文件」的原始约束，确认用户当前的测试偏好，再决定是否复用上一次的排查方法。EvoMind 分别用上下文、记忆和技能管理这三类信息。
 
+在 [LongMemEval-S 记忆问答](#longmemeval-s)的 500 道题中，EvoMind 答对 **413 道（82.6%）**。本次使用 DeepSeek Flash 作答和判分。
+
 [快速开始](#快速开始) · [执行流程](#任务执行流程) · [上下文工程](#上下文工程) · [长期记忆](#长期记忆) · [技能学习](#技能学习)
 
 ## 核心特性
@@ -71,7 +73,7 @@ python -m evomind --db private/live.sqlite3 usage
 
 示例为整个数据库设置累计 12 次请求、估算 0.03 美元的上限。Web 与 CLI 共享额度，重启需沿用相同参数。缺少用量回执时暂停后续请求，实际费用以供应商账单为准。
 
-**Embedding 配置**　无需下载模型、运行向量服务或配置额外密钥。V1 使用当前会话获准访问的文本在本地构建稀疏向量，详见[长期记忆](#长期记忆)。
+**Embedding 配置**　默认在本机用获准文本构建稀疏向量，无需额外服务。可选用 `python -m pip install -e ".[semantic]"` 安装 CPU 依赖，将环境变量 `EVOMIND_EMBEDDING_DIR` 指向可信的本地模型目录。英文示例为 [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)，目录需包含同一版本的 `tokenizer.json` 和重命名为 `model.onnx` 的 `onnx/model_quint8_avx2.onnx`。程序不会自动下载模型。
 
 ## 任务执行流程
 
@@ -100,9 +102,60 @@ EvoMind 将文本记忆分为事实、偏好和经验。新库默认关闭自动
 
 ![记忆系统的写入、检索、演化、证据与存储](docs/images/memory-architecture.png)
 
-- **混合检索。** `combined` 模式下，`memory_search` 用 BM25 和本地稀疏词向量余弦相似度分别排序，再用 [Reciprocal Rank Fusion](src/core/retrieval.py) 融合。图中的向量索引是设计目标，当前按授权候选集即时计算，没有持久化的预训练向量索引。
+- **混合检索。** `combined` 模式下，`memory_search` 用 [Reciprocal Rank Fusion](src/core/retrieval.py) 融合 BM25 和向量相似度。配置[本地语义模型](src/core/semantic.py)后，长期记忆和获准历史都支持句向量检索。先过滤权限再编码，向量不写入数据库。
+- **时间与变化。** [时间线索](src/memory/timeline.py)以发言日期解释“昨天”“上个月”等表达，标注明确的数量、增减、取消或替换。模型可以结合原文和历史版本核对变化，这些推算不会写回长期记忆。
 - **证据回溯。** [历史检索](src/memory/history.py)可在单独授权后找回未被提取的原话。`MEMORY.md` 和 `preferences.md` 是从 SQLite 生成的视图。
 - **Memory Inspector。** 在记忆中心筛选条目、查看演化时间线、纠正或停用旧值。[回答引用](src/memory/citations.py)只接受本轮实际提供且仍有效的版本。模型声明引用并不能证明它对回答的因果影响。
+
+### LongMemEval-S
+
+2026 年 12 月 14 日，EvoMind 在 [LongMemEval-S 清洗版](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/98d7416c24c778c2fee6e6f3006e7a073259d48f)上完成一次全量运行。每题独立建库，批量提取记忆，再从长期记忆和获准的历史原文中[检索证据](src/memory/recall.py)。作答模型只看到问题、提问时间和最多 48 KiB 的证据。参考答案仅用于判分。
+
+| 题型 | 答对 / 总数 | 准确率 |
+| --- | ---: | ---: |
+| 单会话 · 用户信息 | 70 / 70 | 100.0% |
+| 单会话 · 助手回复 | 50 / 56 | 89.3% |
+| 单会话 · 用户偏好 | 24 / 30 | 80.0% |
+| 知识更新 | 71 / 78 | 91.0% |
+| 时间推理 | 103 / 133 | 77.4% |
+| 跨会话推理 | 95 / 133 | 71.4% |
+| **合计** | **413 / 500** | **82.6%** |
+
+- **开发集之外。** 排除早期调试用过的 30 道题，剩余 470 道题答对 390 道（83.0%）。
+- **检索与拒答。** 按是否有答案划分全量题集，470 道可回答题中有 463 道在检索排名前五的会话中命中至少一个标注会话（Hit@5 为 98.5%）。30 道应拒答题中有 26 道判对。
+- **主要难点。** 87 道错题中有 68 道涉及时间推理或跨会话推理。
+
+筛选、作答和判分分别调用 `deepseek-flash`，均关闭思考模式。判分使用 [LongMemEval 官方提示模板](https://github.com/xiaowu0162/LongMemEval/blob/9e0b455f4ef0e2ab8f2e582289761153549043fc/src/evaluation/evaluate_qa.py)。裁判与作答模型相同，分数与使用 GPT-4o 裁判的结果不能直接比较。本次未设对照组，准确率反映整条问答流程，无法单独量化长期记忆的增益。
+
+<details>
+<summary>复现步骤与运行开销</summary>
+
+在仓库根目录执行 `python -m pip install -e ".[semantic]"`。按下表将文件放入 `private/longmemeval/`，由[评测适配器](src/evaluation/longmemeval.py)核对 SHA-256。数据、评分脚本和模型权重均需另行下载。
+
+| 相对路径 | 来源 |
+| --- | --- |
+| `assets/longmemeval_s_cleaned.json` | [LongMemEval 清洗版数据集](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/blob/98d7416c24c778c2fee6e6f3006e7a073259d48f/longmemeval_s_cleaned.json) |
+| `assets/evaluate_qa.py` | [Di Wu 等人的评分脚本](https://github.com/xiaowu0162/LongMemEval/blob/9e0b455f4ef0e2ab8f2e582289761153549043fc/src/evaluation/evaluate_qa.py)，只读取模板 |
+| `model/tokenizer.json` | [all-MiniLM-L6-v2 分词器](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/blob/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer.json) |
+| `model/model.onnx` | [all-MiniLM-L6-v2 的 AVX2 量化模型](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/blob/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/onnx/model_quint8_avx2.onnx)，下载后重命名 |
+
+先运行[离线检查](benchmarks/run_longmemeval.py)，无需 API Key。
+
+```sh
+python benchmarks/run_longmemeval.py --root private/longmemeval --split full
+```
+
+确认允许向 DeepSeek 发送评测材料并产生费用后，配置 `DEEPSEEK_API_KEY`，再执行以下命令。运行器对同一运行目录累计限制费用和请求数，支持断点续跑。
+
+```sh
+python benchmarks/run_longmemeval.py --root private/longmemeval --split full --run memory-v3 --execute --workers 4 --budget-usd 5 --max-requests 1800
+```
+
+本次使用 Python 3.13.5、NumPy 2.5.5、ONNX Runtime 1.32.0、Tokenizers 0.23.3，分组种子为 `20261213`。4 路并发耗时约 2 小时 36 分，1,500 次请求全部成功。输入 9,508,355 Token，输出 331,809 Token，按当时费率估算约 2.76 美元。模型版本、费率和硬件会影响复跑结果。
+
+完成后，在 `private/longmemeval/runs/memory-v3/full/` 中查看 `results.csv`（逐题回答与判分）、`report.json`（汇总与证据）和 `failures.json`（错题）。
+
+</details>
 
 ## 技能学习
 
