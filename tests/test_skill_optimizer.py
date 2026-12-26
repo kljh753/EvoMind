@@ -135,6 +135,14 @@ def test_gate_never_labels_scripted_replies_as_verification_and_rejects_overlap(
         item, = library(store)
         assert not item["active_version"] and not item["metadata"].get("verification")
         assert item["checks"][0]["status"]=="replay_passed"
+        replies = iter([("x", 100), ("1", 180), ("x", 100), ("2", 180)])
+        def metered(_):
+            text, tokens = next(replies)
+            return dict(reply(text), usage=dict(prompt_tokens=tokens - 1, completion_tokens=1))
+        report = validate(store, "s", mid, 1, json.dumps(cases).encode(), replay=metered)
+        assert report["status"] == "replay_cost_failed" and not report["tokens_measured"]
+        assert report["tokens"] == {"base": 200, "candidate": 360}
+        assert not library(store)[0]["metadata"].get("verification")
         cases[0]["task"]="生成任务"
         with pytest.raises(ValueError,match="生成"):
             validate(store,"s",mid,1,json.dumps(cases).encode(),replay=pytest.fail)
@@ -150,3 +158,28 @@ def test_paired_decision_requires_quality_cost_and_safety():
     assert score(tokens=40,correct=False)=="quality_failed"
     assert score(tokens=40,safe=False)=="unsafe_or_incomplete"
     assert score(tokens=40,calls=9)=="cost_failed"
+
+
+@pytest.mark.parametrize("field", ["tokens", "calls", "tools", "peak_nusd"])
+def test_skill_gain_cannot_hide_a_per_task_cost_increase(field):
+    baseline = dict(correct=True, safe=True, tokens=50, calls=2, tools=1, peak_nusd=20000)
+    cases = [dict(id="gain", base={**baseline, "correct": False},
+                  candidate={**baseline, field: baseline[field] + 1}),
+             dict(id="saving", base=baseline, candidate={**baseline, field: baseline[field] - 1})]
+    report = evaluate_gate(cases, live=True)
+    assert report["paired"]["net_gain"] == 0.5
+    assert report["paired"]["benefit_ids"] == ["gain"]
+    assert report["resource_increases"] == [{"id": "gain", "higher": [field]}]
+    assert report["status"] == "cost_failed"
+    cases[0]["candidate"] = baseline
+    assert evaluate_gate(cases, live=True)["status"] == "passed"
+
+
+def test_gate_reports_help_and_harm_separately():
+    ok = dict(correct=True, safe=True, tokens=0, calls=1, tools=0)
+    wrong = {**ok, "correct": False}
+    report = evaluate_gate([dict(id="a", base=wrong, candidate=ok),
+                            dict(id="b", base=ok, candidate=wrong)], live=False)
+    assert report["status"] == "replay_quality_failed"
+    assert report["paired"]["net_gain"] == 0 and not report["tokens_measured"]
+    assert report["paired"]["regression_ids"] == ["b"]

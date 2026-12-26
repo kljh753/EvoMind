@@ -161,19 +161,30 @@ class HistoryReader:
         self.sources = []
         self.search_hits = []
         self.excerpts = set()
+        self.checkpoint = None
 
     def share_budget(self, memory_reader):
         self.shared = memory_reader
 
     def registry(self):
         return {
-            "search_history": ToolSpec("query", self.search, "在获准原文中查关键词。可用 session、since、until（含时区 ISO 时间）限定。带 start/end 的结果是原文片段。",
+            "search_history": ToolSpec("query", self.search, "搜获准原文。since/until 用带时区的 ISO 时间，start/end 标记片段。",
                                        optional=("session", "since", "until")),
-            "read_context": ToolSpec("source", self.neighbors, "按搜索返回的来源号读同一会话的前后各一回合。"),
-            "read_session": ToolSpec("session", self.page, "按时间顺序分段读获准会话，可传上一页 next_cursor。", optional=("cursor",)),
+            "read_context": ToolSpec("source", self.neighbors, "按来源号读原话及前后各一回合。"),
+            "read_session": ToolSpec("session", self.page, "按时序读获准会话，续页传 next_cursor。", optional=("cursor",)),
         }
 
-    def _read(self, select, *, search=False):
+    def _constraint_parts(self, item):
+        """Read only the saved ranges from the freshly authorized user message."""
+        spans = []
+        for a, b in sorted(self.checkpoint["constraint_spans"]):
+            if spans and a <= spans[-1][1]:
+                spans[-1] = (spans[-1][0], max(b, spans[-1][1]))
+            else:
+                spans.append((a, b))
+        return [dict(item, start=a, end=b, text=item["text"][a:b]) for a, b in spans]
+
+    def _read(self, select, *, search=False, focus=None):
         with self.store.db:
             self.store.db.execute("BEGIN")
             if not self.store.db.execute("SELECT 1 FROM web_memory_settings WHERE mode!='off'").fetchone():
@@ -196,7 +207,11 @@ class HistoryReader:
                         enriched = {**item, **reading_hints(item["text"], item["time"])}
                         if len(json.dumps(enriched, ensure_ascii=False).encode("utf-8")) <= available:
                             item = enriched
+                    parts = [item]
                     cost = len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
+                    if cost > available and identity == (focus, "user"):
+                        parts = self._constraint_parts(item)
+                        cost = sum(len(json.dumps(p, ensure_ascii=False).encode("utf-8")) for p in parts)
                     if cost > available:
                         omitted += 1
                         continue
@@ -204,7 +219,9 @@ class HistoryReader:
                         self.shared.remaining -= cost
                     else:
                         self.budget -= cost
-                    items.append(item)
+                    items.extend(parts)
+                    # Only a search excerpt can be expanded on a later read. Exact
+                    # checkpoint ranges already used the largest available allowance.
                     if "start" in item:
                         self.excerpts.add(identity)
                     else:
@@ -235,6 +252,7 @@ class HistoryReader:
         return self._read(select, search=True)
 
     def neighbors(self, source):
+        focus = self.checkpoint["source"] if self.checkpoint else None
         def select(db):
             anchor = number(source)
             ref = db.execute(f"SELECT session FROM history_messages WHERE source=? AND session IN ({PEERS})", (anchor,self.session)).fetchone()
@@ -245,8 +263,11 @@ class HistoryReader:
                   SELECT MAX(source) FROM ids WHERE source<? UNION SELECT ? UNION
                   SELECT MIN(source) FROM ids WHERE source>?) ORDER BY source,role DESC""",
                               (ref[0],anchor,anchor,anchor))
+            if anchor == focus:
+                # Spend the shared allowance on the anchor before either neighboring turn.
+                rows = sorted(rows, key=lambda r: (r["source"] != anchor, r["role"] != "user"))
             return rows, {}
-        return self._read(select)
+        return self._read(select, focus=focus)
 
     def page(self, session, cursor=None):
         def select(db):

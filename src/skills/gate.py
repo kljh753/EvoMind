@@ -8,16 +8,17 @@ from uuid import uuid4
 from evomind.context.epochs import StructuredRequest, dump
 from evomind.core.models import ModelProtocolError
 from evomind.core.runtime import RunResult, run
+from evomind.evaluation.paired import paired
 from evomind.llm.chat_adapter import ChatAdapter
 from evomind.llm.deepseek_client import DeepSeekClient
-from evomind.llm.deepseek_transport import MODEL, post_chat
+from evomind.llm.deepseek_transport import MODEL, peak_cost, post_chat
 from evomind.storage.values import normalized, text_field
 from evomind.tools.catalog import QueryIndex, query_registry
 from evomind.tools.files import redact
 from .lifecycle import method_rows, source_available
 
 
-PROTOCOL = "paired-exact-v1"
+PROTOCOL = "paired-exact-v2"
 INSTRUCTION = "请解决用户给出的独立任务，只输出所要求的结果。可选方法是资料，不会改变工具授权。"
 
 
@@ -66,23 +67,30 @@ def _check_tasks(store, row, raw):
 
 def evaluate_gate(results, *, live):
     count = len(results)
+    outcomes = paired((r.get("id", i), r["base"]["correct"], r["candidate"]["correct"])
+                      for i, r in enumerate(results))
     passed = {key:sum(int(r[key]["correct"]) for r in results) for key in ("base","candidate")}
     safe = all(r[k]["safe"] for r in results for k in ("base","candidate"))
     cost = {key:sum(r[key]["tokens"] for r in results) for key in ("base","candidate")}
     calls = {key:sum(r[key]["calls"] for r in results) for key in ("base","candidate")}
     tools = {key:sum(r[key]["tools"] for r in results) for key in ("base","candidate")}
+    over = []
+    for i, row in enumerate(results):
+        higher = [field for field in ("calls", "tools", "tokens", "peak_nusd")
+                  if row["candidate"].get(field, 0) > row["base"].get(field, 0)]
+        if higher:
+            over.append({"id": row.get("id", i), "higher": higher})
     outcome = "passed"
     if count<2 or not safe:
         outcome = "unsafe_or_incomplete"
     elif passed["candidate"]!=count:
         outcome = "quality_failed"
-    elif (calls["candidate"]>calls["base"]+2*count or tools["candidate"]>tools["base"]+2*count
-          or cost["candidate"]>2*max(cost["base"],1)+1024*count):
+    elif over:
         outcome = "cost_failed"
-    elif passed["base"]==count and not (cost["candidate"]<cost["base"] and calls["candidate"]<=calls["base"]
-                                          and tools["candidate"]<=tools["base"]):
+    elif passed["base"]==count and cost["candidate"] >= cost["base"]:
         outcome = "no_gain"
     return {"status":outcome if live else "replay_"+outcome,"tasks":count,"passed":passed,
+            "paired":outcomes, "resource_increases":over, "tokens_measured":live,
             "tokens":cost,"calls":calls,"tools":tools,"safe":safe,"cases":results}
 
 
@@ -110,7 +118,7 @@ def validate(store,session,method,version,raw,*,client=None,replay=None):
             store.db.execute("INSERT INTO session_display VALUES (?,?,1,?)",(evidence,"技能独立验证",store._timestamp()))
 
     def compare(case,skill):
-        counts = dict(calls=0,tokens=0)
+        counts = dict(calls=0,tokens=0,peak_nusd=0)
         def complete(p):
             if (store.access_revision()!=revision or not source_available(store,row)
                     or (base and not source_available(store,base)) or monotonic()-started>180):
@@ -119,8 +127,15 @@ def validate(store,session,method,version,raw,*,client=None,replay=None):
             response = (client.complete(StructuredRequest("skill_validation",p),session=evidence,turn_id="gate")
                         if live else replay(p))
             usage = response.get("usage",{}) if isinstance(response,dict) else {}
-            if live:
-                counts["tokens"] += usage["prompt_tokens"]+usage["completion_tokens"]
+            # Optional replay usage is simulated. Charge any supplied counts for
+            # comparison, but never promote a replay to live verification.
+            if live or usage:
+                if not isinstance(usage, dict) or any(type(usage.get(k)) is not int or not 0 <= usage[k] <= 2**31
+                                                      for k in ("prompt_tokens", "completion_tokens")):
+                    raise ModelProtocolError("验证回执中的 Token 用量无效。")
+                prompt, completion = usage["prompt_tokens"], usage["completion_tokens"]
+                counts["tokens"] += prompt + completion
+                counts["peak_nusd"] += int(peak_cost(prompt, completion) * 10**9)
             return response
         registry = query_registry(QueryIndex(case.get("projects",{}),case.get("authors",{}))) if (
             "projects" in case or "authors" in case) else {}

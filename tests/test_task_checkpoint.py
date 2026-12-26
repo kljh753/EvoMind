@@ -222,3 +222,117 @@ def test_interrupted_or_timed_out_dispatch_is_visible_without_replay(tmp_path):
         assert {r["call_id"] for r in unresolved_calls(store,"s")} == {"missing","timeout"}
         assert not unresolved_calls(store,"other")
         assert run_turn(store,"s","合成任务",pytest.fail,turn_id="job")["status"] == "unfinished"
+
+
+def test_numbered_resume_reads_only_latest_authorized_version(tmp_path):
+    from evomind.context.checkpoint import resume_checkpoint
+
+    with open_store(tmp_path / "many.db") as store:
+        p = manage(store, "s", {"action": "create", "name": "多任务"})["id"]
+        for name in ["s", "target", *(f"peer{i}" for i in range(12))]:
+            store.note(name, "同一项目")
+            manage(store, name, {"action": "move", "id": p})
+            if name != "target":
+                src = seed(store, name)
+                save_checkpoint(store, name, goal=name, constraints=[CONSTRAINT], next_step=NEXT_STEP, source=src)
+                if name == "s":
+                    first = src
+        latest = run_turn(store, "s", ORIGINAL, lambda _: answer("收到"), turn_id="later", window=0)["run_id"]
+        change_access(store, "s", "grant")
+        save(store, latest, base_version=1)
+        statements = []
+        store.db.set_trace_callback(statements.append)
+        task = resume_checkpoint(store, "target", f"继续任务 #{first}")
+        store.db.set_trace_callback(None)
+        assert (task["id"], task["source"], task["version"]) == (first, latest, 2)
+        assert sum("FROM usable_turns u" in q for q in statements) == 1
+        assert resume_checkpoint(store, "target", f"继续任务 #{latest}")["status"] == "unavailable"
+        change_access(store, "s", "revoke")
+        assert resume_checkpoint(store, "target", f"继续任务 #{first}")["status"] == "unavailable"
+
+
+def _tool_reply(name, **args):
+    call = {"id": name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+    return {"choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [call]}}]}
+
+
+@pytest.mark.parametrize("budget,verified", [(600, True), (150, False)])
+def test_resume_prioritizes_all_exact_ranges_before_other_history(tmp_path, budget, verified):
+    with open_store(tmp_path / "long.db") as store:
+        set_mode(store, "review", "simple")
+        run_turn(store, "s", "邻近内容" * 30, lambda _: answer("收到"), turn_id="neighbor", window=0)
+        text = "引言" * 500 + CONSTRAINT + "甲" * 3000 + "保留索引。"
+        source = run_turn(store, "s", text, lambda _: answer("收到"), turn_id="long", window=0)["run_id"]
+        change_access(store, "s", "grant")
+        save_checkpoint(store, "s", goal=GOAL, constraints=[CONSTRAINT, "冷备份", "保留索引"],
+                        next_step=NEXT_STEP, source=source)
+        effects = []
+        tools = {"store_result": ToolSpec("value", lambda value: effects.append(value) or {"ok": True},
+                                           "合成写入", permission="workspace_write")}
+        replies = iter([_tool_reply("read_context", source=str(source)),
+                        _tool_reply("store_result", value="ok"), answer("结束")])
+        result = run_turn(store, "s", "继续任务", lambda _: next(replies), turn_id="resume", workspace=True,
+                          window=0, budget=budget, task_tools=tools)["result"]
+        assert result["context"]["checkpoint_verified"] is verified
+        assert effects == (["ok"] if verified else [])
+        if verified:
+            items = result["history"][0]["reply"]["result"]["items"][:2]
+            assert [i["text"] for i in items] == [CONSTRAINT, "保留索引"]
+            assert all(i["text"] == text[i["start"]:i["end"]] for i in items)
+        else:
+            assert result["history"][1]["reply"]["result"]["error"] == "checkpoint_unverified"
+
+
+def test_unrelated_excerpt_from_right_source_does_not_verify_constraints(tmp_path, monkeypatch):
+    from evomind.memory import history
+    monkeypatch.setattr(history, "configured_encoder", lambda: lambda q, texts: [float(q in t) for t in texts])
+    with open_store(tmp_path / "partial.db") as store:
+        set_mode(store, "review", "combined")
+        text = "anchor " + "x" * 2500 + CONSTRAINT
+        source = run_turn(store, "s", text, lambda _: answer("收到"), turn_id="long", window=0)["run_id"]
+        change_access(store, "s", "grant")
+        save(store, source)
+        tools = {"run_probe": ToolSpec("value", pytest.fail, "仅检查授权", permission="workspace_exec")}
+        replies = iter([_tool_reply("search_history", query="anchor"), _tool_reply("run_probe", value="no"),
+                        answer("待核对")])
+        result = run_turn(store, "s", "继续任务", lambda _: next(replies), turn_id="resume", workspace=True,
+                          window=0, budget=4096, task_tools=tools)["result"]
+        item = result["history"][0]["reply"]["result"]["items"][0]
+        assert item["source"] == source and item["role"] == "user" and CONSTRAINT not in item["text"]
+        assert result["history"][1]["reply"]["result"]["error"] == "checkpoint_unverified"
+        assert result["context"]["checkpoint_verified"] is False
+
+
+def test_repeated_range_read_does_not_spend_the_budget_again(tmp_path):
+    from evomind.context.checkpoint import resume_checkpoint
+    from evomind.memory.history import HistoryReader
+    with open_store(tmp_path / "repeat.db") as store:
+        set_mode(store, "review", "simple")
+        source = run_turn(store, "s", "x" * 5000 + CONSTRAINT, lambda _: answer("收到"),
+                          turn_id="long", window=0)["run_id"]
+        change_access(store, "s", "grant")
+        save(store, source)
+        reader = HistoryReader(store, 4096, "s")
+        reader.checkpoint = resume_checkpoint(store, "s", "继续任务")
+        assert reader.neighbors(str(source))["items"][0]["text"] == CONSTRAINT
+        remaining = reader.budget
+        assert not reader.neighbors(str(source))["items"] and reader.budget == remaining
+
+
+def test_new_checkpoint_after_readback_blocks_stale_write(tmp_path):
+    with open_store(tmp_path / "changed.db") as store:
+        source = seed(store)
+        save(store, source)
+        def provider(payload):
+            last = payload["messages"][-1]
+            if last["role"] != "tool":
+                return _tool_reply("read_context", source=str(source))
+            if last["tool_call_id"] == "read_context":
+                save(store, source, goal="新目标", base_version=1)
+                return _tool_reply("store_result", value="no")
+            return answer("请重新恢复")
+        tools = {"store_result": ToolSpec("value", pytest.fail, "仅检查授权", permission="workspace_write")}
+        result = run_turn(store, "s", "继续任务", provider, turn_id="resume", workspace=True, window=0,
+                          task_tools=tools)["result"]
+        assert result["context"]["checkpoint_verified"]
+        assert result["history"][1]["reply"]["result"]["error"] == "checkpoint_changed"

@@ -6,12 +6,12 @@ from collections import Counter
 from functools import wraps
 from math import log1p
 
-from evomind.storage.values import normalized
+from evomind.storage.values import cutoff, normalized
 from evomind.core.retrieval import rank_text
 from evomind.core.semantic import configured_encoder
 from evomind.tools.spec import ToolSpec
 from .evidence import resolve_evidence
-from .notes import SOURCE_AVAILABLE, scope_for
+from .notes import SOURCE_AVAILABLE, note, scope_for
 from .timeline import reading_hints
 
 
@@ -136,19 +136,21 @@ def search_current(store, query, *, exact=False, idf=False, scope=None, method="
 class MemoryReader:
     """一个回合的读取权限和共享字节额度。每条回执可追溯到实际返回的版本。"""
 
-    def __init__(self, store, session, budget, *, exact=False):
+    def __init__(self, store, session, budget, *, exact=False, history_access=False):
         self.store = store
         self.session = session
         self.remaining = budget
         self.exact = exact
+        self.history_access = history_access
         self.sources = []
 
     def registry(self):
         return {
-            "memory_search": ToolSpec("query", self.authorized(self.search), "查询与关键词或主题相关的当前已确认记忆。普通知识题无需调用。"),
-            "memory_profile": ToolSpec("scope", self.authorized(self.profile), "需要综合了解用户时读取近期核心计划、偏好、事实。", ("recent",)),
-            "memory_history": ToolSpec("topic", self.authorized(self.history), "查询指定主题最近几个版本与时间，比较目标变化。topic 为已确认主题。"),
-            "memory_quote": ToolSpec("version", self.authorized(self.quote), "根据记忆版本号核对来源会话中的原话。仅能读取当前会话已确认版本的依据。"),
+            "memory_search": ToolSpec("query", self.authorized(self.search), "按词或主题查当前已确认记忆。"),
+            "memory_profile": ToolSpec("scope", self.authorized(self.profile), "查近期计划、偏好、事实。", ("recent",)),
+            "memory_history": ToolSpec("topic", self.authorized(self.history),
+                                       "查主题变化和原因。at 为带时区的时点，condition 传原条件。", optional=("at", "condition")),
+            "memory_quote": ToolSpec("version", self.authorized(self.quote), "按版本号核对本会话已确认记忆的原话。"),
         }
 
     def authorized(self, read):
@@ -205,20 +207,61 @@ class MemoryReader:
     def profile(self, scope):
         return self.pack(self.entry(r) for r in core_rows(self.store, self.session))
 
-    def history(self, topic):
-        current = {r["id"] for r in self.store.current(subjects=(normalized(topic),), scope=self.session, agent_use=True)}
+    def history(self, topic, at=None, condition=""):
+        topic, condition = normalized(topic), normalized(condition)
+        now = self.store._timestamp()
+        try:
+            when = min(cutoff(at), now) if at is not None else None
+        except (ValueError, OverflowError):
+            return {"error": "invalid_arguments", "message": "at 需要带时区的 ISO 时间。"}
+        current = {r["id"] for r in self.store.current(subjects=(topic,), scope=self.session, agent_use=True,
+                                                      include_conditions=bool(condition)) if r["condition"] == condition}
         if not current:
             return self.pack([])
-        rows = self.store.db.execute(f"""SELECT e.*,i.condition FROM events e
+        scope = scope_for(self.store, self.session)
+        # Select the version at that instant before applying today's permissions. Never
+        # substitute an older version for a hidden, corrected or expired one.
+        version = None
+        if when:
+            version = self.store.db.execute("""SELECT MAX(e.id) FROM events e
+                JOIN memory_identity i ON i.version=e.id
+                WHERE i.scope=? AND e.subject=? AND i.condition=? AND e.time<=?""",
+                (scope, topic, condition, when)).fetchone()[0]
+            if version is None:
+                return self.pack([])
+        rows = self.store.db.execute(f"""SELECT e.*,i.scope,i.condition FROM events e
             JOIN memory_identity i ON i.version=e.id
-            WHERE i.scope=? AND e.subject=? AND i.condition='' AND i.enabled=1 AND {SOURCE_AVAILABLE}
+            WHERE i.scope=? AND e.subject=? AND i.condition=? AND i.enabled=1 AND {SOURCE_AVAILABLE}
+              AND e.time<=? AND (? IS NULL OR e.id=?)
               AND COALESCE(json_extract(e.trace,'$.valid_until')>?,1)
               AND NOT EXISTS (SELECT 1 FROM events newer WHERE newer.kind='memory'
                   AND json_extract(newer.trace,'$.previous')=e.id AND
                   (json_extract(newer.trace,'$.manual')=1 OR json_extract(newer.trace,'$.correction')=1))
-            ORDER BY e.id DESC LIMIT 6""", (scope_for(self.store, self.session), normalized(topic),
-                                            self.store._timestamp()))
-        return self.pack(dict(self.entry(r, dated=True), current=r["id"] in current) for r in rows)
+            ORDER BY e.id DESC LIMIT 6""", (scope, topic, condition, now, version, version, now))
+        versions = {r["id"]: r for r in rows}
+        result = self.pack(dict(self.entry(r, dated=True), current=r["id"] in current) for r in versions.values())
+        # Only spend spare bytes after the original version list fits. Links must not
+        # reveal identifiers of omitted or invalidated records.
+        visible = {item["id"] for item in result["items"]}
+        for item in result["items"]:
+            row = versions[item["id"]]
+            trace = json.loads(row["trace"] or "{}")
+            reason = trace.get("transition", {}).get("reason")
+            if isinstance(reason, str) and reason and (row["session"] == self.session or self.history_access):
+                ref = note(row)["evidence"]
+                source = resolve_evidence(self.store, self.session, ref) if ref else None
+                if source and reason in source["text"]:
+                    self._detail(item, "reason", reason)
+            if item.get("transition") == "changed" and trace.get("previous") in visible:
+                self._detail(item, "previous", trace["previous"])
+        return result
+
+    def _detail(self, item, key, value):
+        # Default JSON separators: the inserted ", " costs exactly the two braces.
+        cost = len(json.dumps({key: value}, ensure_ascii=False).encode("utf8"))
+        if cost <= self.remaining:
+            item[key] = value
+            self.remaining -= cost
 
     def quote(self, version):
         if not re.fullmatch(r"[0-9]{1,18}", version):

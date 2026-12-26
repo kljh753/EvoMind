@@ -6,7 +6,7 @@ EvoMind 研究一个问题。在基础模型参数不变的条件下，Agent 能
 
 例如，修复一个跨会话的代码问题时，Agent 需要找回「只能修改哪几个文件」的原始约束，确认用户当前的测试偏好，再决定是否复用上一次的排查方法。EvoMind 分别用上下文、记忆和技能管理这三类信息。
 
-在 [LongMemEval-S 记忆问答](#longmemeval-s)的 500 道题中，EvoMind 答对 **413 道（82.6%）**。本次使用 DeepSeek Flash 作答和判分。
+2026 年 12 月 14 日的 [LongMemEval-S 记忆问答](#longmemeval-s)中，EvoMind 答对 **413 / 500 道（82.6%）**。该次评测使用 DeepSeek Flash 作答和判分。
 
 [快速开始](#快速开始) · [执行流程](#任务执行流程) · [上下文工程](#上下文工程) · [长期记忆](#长期记忆) · [技能学习](#技能学习)
 
@@ -91,8 +91,8 @@ python -m evomind --db private/live.sqlite3 usage
 
 - **Token 预算。** [发送前检查](src/context/budget.py)覆盖消息、工具声明和结果。配置上下文窗口后会预留输出空间，超限时优先裁掉最早的完整问答对。必要材料仍放不下时停止请求。
 - **大结果外部化。** 授权目录工具的成功结果超过 4 KiB 时，[产物存储](src/storage/artifacts.py)保留预览和引用。在存储上限内，Agent 可以用 `read_artifact` 分页回读。
-- **自适应压缩。** 默认只裁剪历史。授权历史并启用 `--compaction adaptive --expected-calls 4` 后，[压缩器](src/context/epochs.py)估计未来四次调用能否抵消摘要、重建和回读成本。摘要必须通过来源、引文和体积检查。
-- **任务恢复。** 摘要保留在原会话。[任务检查点](src/context/checkpoint.py)保存目标、进度、约束原话的位置和下一步，允许同项目且获授权的会话接续。中断时结果不明的写入不会自动重放。
+- **自适应压缩。** 默认只裁剪历史。授权历史并启用 `--compaction adaptive --expected-calls 4` 后，[压缩器](src/context/epochs.py)只计算实际请求窗口内可替换的内容，估算四次调用能否抵消摘要生成、重建和回读成本。关键约束优先保留用户原话。
+- **任务恢复。** [任务检查点](src/context/checkpoint.py)保存目标、进度、约束原话的位置和下一步，允许同项目且获授权的会话接续。长消息可按约束位置回读。写入或执行前检查模型请求是否已包含全部约束原文。中断时结果不明的写入不会自动重放。
 
 ![上下文生命周期，展示预算判断、压缩成本与从原始证据恢复任务的路径](docs/images/context-lifecycle.png)
 
@@ -103,7 +103,7 @@ EvoMind 将文本记忆分为事实、偏好和经验。新库默认关闭自动
 ![记忆系统的写入、检索、演化、证据与存储](docs/images/memory-architecture.png)
 
 - **混合检索。** `combined` 模式下，`memory_search` 用 [Reciprocal Rank Fusion](src/core/retrieval.py) 融合 BM25 和向量相似度。配置[本地语义模型](src/core/semantic.py)后，长期记忆和获准历史都支持句向量检索。先过滤权限再编码，向量不写入数据库。
-- **时间与变化。** [时间线索](src/memory/timeline.py)以发言日期解释“昨天”“上个月”等表达，标注明确的数量、增减、取消或替换。模型可以结合原文和历史版本核对变化，这些推算不会写回长期记忆。
+- **时间与变化。** [时间线索](src/memory/timeline.py)以发言日期解释“昨天”“上个月”等表达。模型可用 [`memory_history`](src/memory/policy.py) 按主题、时间和适用条件查版本。变化原因须能在当前获准读取的用户原文中核对。
 - **证据回溯。** [历史检索](src/memory/history.py)可在单独授权后找回未被提取的原话。`MEMORY.md` 和 `preferences.md` 是从 SQLite 生成的视图。
 - **Memory Inspector。** 在记忆中心筛选条目、查看演化时间线、纠正或停用旧值。[回答引用](src/memory/citations.py)只接受本轮实际提供且仍有效的版本。模型声明引用并不能证明它对回答的因果影响。
 
@@ -165,7 +165,7 @@ python benchmarks/run_longmemeval.py --root private/longmemeval --split full --r
 
 1. **导入与加载。** 支持 [Agent Skills](https://agentskills.io/specification) 的文本子集，可预览 `SKILL.md`、ZIP 或目录。先匹配名称与描述，按需读取正文和资源。[导入脚本](src/skills/packages.py)只作为文本资料，不自动执行。
 2. **自主复盘。** 开启 `--learn-skills` 后，[复盘器](src/skills/optimizer.py)可以额外调用模型，根据获准的工具轨迹、结果和反馈，提出创建、修改、合并或保持原状的建议。
-3. **验证与回退。** [独立验证](src/skills/gate.py)在相同任务上比较候选与当前版本或无技能基线，检查答案、工具和开销。V1 支持精确答案及合成只读索引。回放通过不会获得真实验证标记。启用需人工确认，恢复旧版会生成新的待审候选。
+3. **验证与回退。** [独立验证](src/skills/gate.py)逐题对照候选与当前版本或无技能基线，分别统计新增成功和退化。真实验证要求每题的请求、工具调用、Token 和峰价估算费用均不增加。回放通过不会获得真实验证标记。启用需人工确认，恢复旧版会生成新的待审候选。
 
 ![技能从任务经验生成候选、独立评估、启用与回退的演化流程](docs/images/skill-evolution-loop.png)
 

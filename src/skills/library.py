@@ -60,21 +60,30 @@ def migrate_import_origins(db):
     db.execute("CREATE INDEX method_imports_name ON method_imports(name)")
 
 
-def uses(store, method):
-    return [
-        dict(r)
-        for r in store.db.execute(
-            """SELECT e.id,e.session,e.time,
-        COALESCE((SELECT json_extract(s.value,'$.version') FROM json_each(e.trace,'$.context.used_skills') s
-                  WHERE json_extract(s.value,'$.id')=?),json_extract(e.trace,'$.context.used_skill.version')) AS version,
+def _uses_by_method(store, methods):
+    grouped = {method: [] for method in methods}
+    if not grouped:
+        return grouped
+    # Append the legacy primary reference last, so a version in the list wins.
+    rows = store.db.execute("""SELECT e.id,e.session,e.time,json_extract(s.value,'$.id') AS method,
+        COALESCE(json_extract(s.value,'$.version'),json_extract(e.trace,'$.context.used_skill.version')) AS version,
         json_extract(e.trace,'$.stop_reason') AS outcome, f.note AS feedback
-        FROM events e LEFT JOIN method_feedback f ON f.method=? AND f.run=e.id
-        WHERE e.kind='run' AND (json_extract(e.trace,'$.context.used_skill.id')=? OR EXISTS (
-          SELECT 1 FROM json_each(e.trace,'$.context.used_skills') s WHERE json_extract(s.value,'$.id')=?))
-        ORDER BY e.id DESC""",
-            (method, method, method, method),
-        )
-    ]
+        FROM events e CROSS JOIN json_each(json_insert(
+            COALESCE(json_extract(e.trace,'$.context.used_skills'),'[]'),
+            '$[#]',json_extract(e.trace,'$.context.used_skill'))) s
+        LEFT JOIN method_feedback f ON f.method=json_extract(s.value,'$.id') AND f.run=e.id
+        WHERE e.kind='run' AND s.type='object'
+          AND json_extract(s.value,'$.id') IN (SELECT value FROM json_each(?))
+        ORDER BY e.id DESC""", (json.dumps(list(grouped)),))
+    for row in rows:
+        entries = grouped[row["method"]]
+        if not entries or entries[-1]["id"] != row["id"]:
+            entries.append({key: row[key] for key in row.keys() if key != "method"})
+    return grouped
+
+
+def uses(store, method):
+    return _uses_by_method(store, (method,))[method]
 
 
 def _version_fields(row):
@@ -111,12 +120,16 @@ def _version_history(store, method):
 
 def library(store, session=None):
     from .gate import checks
-    return [
+    items = [
         {**dict(row), "metadata": json.loads(row["metadata"]),
-         "versions": _version_history(store, row["id"]), "uses": uses(store, row["id"]),
+         "versions": _version_history(store, row["id"]),
          "available": source_available(store, row), "checks":checks(store,row["id"])}
         for row in method_rows(store, session)
     ]
+    usage = _uses_by_method(store, (item["id"] for item in items))
+    for item in items:
+        item["uses"] = usage[item["id"]]
+    return items
 
 
 def candidate(store, session, source, *, manual=False):

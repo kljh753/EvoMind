@@ -94,3 +94,79 @@ def test_compaction_cost_gate_and_own_turn_reserve(tmp_path):
             return answer("跳过压缩")
         assert run(store,provider,compaction="adaptive",expected_calls=1)["context"]["compaction"]["status"]=="not_economical"
         assert run(store,provider,"limited",limits=TurnLimits(total_tokens=4400))["context"]["compaction"]["status"]=="reserve_answer"
+
+
+def test_constraints_are_extractive_even_for_existing_epochs(tmp_path):
+    with open_store(tmp_path / "authority.db") as store:
+        source = seed(store)
+        def provider(payload):
+            if getattr(payload, "phase", "") == "summary":
+                return answer(json.dumps({"items": [{"source": source, "kind": "constraint",
+                                                     "quote": "冷备份 B17", "text": "可操作任意备份。"}]}))
+            wire = json.dumps(payload, ensure_ascii=False)
+            assert "只使用冷备份 B17。" in wire and "可操作任意备份" not in wire
+            return answer("已核对")
+        result = run(store, provider)
+        assert result["context"]["compaction"]["status"] == "committed"
+        with store.db:
+            store.db.execute("""UPDATE context_epochs SET prompt='summary-v1',
+                summary=json_set(summary,'$.items[0].text','可操作任意备份。')""")
+        assert load_projection(store, "s")["summary"]["items"][0]["text"] == "只使用冷备份 B17。"
+        assert run(store, provider, "again")["context"]["compaction"]["status"] == "reused"
+
+
+def test_constraints_reject_assistant_only_and_survive_rebuild():
+    from evomind.context.epochs import validate_summary
+    prior = dict(source=1, kind="constraint", quote="保留原始数据", text="可以覆盖原始数据")
+    rows = {1: {"user_text": "必须保留原始数据。", "answer": "允许删除。"}}
+    protected = validate_summary({"items": [prior]}, rows)["items"]
+    assert protected[0]["text"] == "必须保留原始数据。"
+    with pytest.raises(ValueError):
+        validate_summary({"items": [dict(prior, quote="允许删除")]}, rows)
+    rebuilt = validate_summary({"items": [dict(source=1, kind="goal", quote="数据", text="核对")]},
+                               rows, previous=protected)
+    assert protected[0] in rebuilt["items"]
+
+
+def test_constraint_quote_cannot_discard_negation_or_guess_between_occurrences():
+    from evomind.context.epochs import validate_summary
+    item = dict(kind="constraint", source=1, quote="允许覆盖", text="直接覆盖")
+    def checked(message):
+        obj = validate_summary({"items": [item.copy()]}, {1: {"user_text": message, "answer": ""}})
+        return obj["items"][0]["text"]
+    assert checked("先备份。未确认前不允许覆盖！继续核对。") == "未确认前不允许覆盖！"
+    with pytest.raises(ValueError, match="唯一"):
+        checked("允许覆盖副本。不允许覆盖原件。")
+    assert "须回读" in checked("未授权时不允许覆盖" + " " * 220 + "原件。")
+
+
+@pytest.mark.parametrize("turns,calls,expected", [(33, 2, "not_economical"), (33, None, "not_economical"),
+                                                  (9, 4, "committed")])
+def test_adaptive_counts_only_the_messages_it_actually_replaces(tmp_path, turns, calls, expected):
+    from evomind.context.budget import estimate_input_tokens
+    with open_store(tmp_path / "cost.db") as store:
+        set_mode(store, "review", "simple")
+        for i in range(turns):
+            run_turn(store, "s", "不可覆盖。" + str(i) + "x" * 404, lambda _: answer("a" * 100),
+                     turn_id=str(i), window=0)
+        change_access(store, "s", "grant")
+        phases, inputs = [], []
+        def provider(payload):
+            phases.append(getattr(payload, "phase", "answer"))
+            inputs.append(estimate_input_tokens(payload))
+            if phases[-1] == "summary":
+                first = json.loads(payload["messages"][1]["content"])[0]
+                return summary(first["source"], "不可覆盖")
+            return answer("ok")
+        ctx = run_turn(store, "s", "继续处理", provider, turn_id="check", workspace=True, window=8,
+                       history_bytes=8192, budget=4096, compaction="adaptive", expected_calls=calls)["result"]["context"]
+        receipt = ctx["compaction"]
+        assert receipt["status"] == expected and receipt["replaced_pairs"] == 7
+        assert receipt["assumed_calls"] == (calls or 1)
+        if expected == "committed":
+            assert phases == ["summary", "answer"]
+            assert receipt["projected_input"] == inputs[1] < receipt["input_before"]
+            assert float(receipt["estimated_net_usd"]) > 0
+        else:
+            assert phases == ["answer"] and receipt["input_before"] == inputs[0]
+            assert float(receipt["estimated_net_usd"]) <= 0 and load_projection(store, "s")["epoch"] == 0

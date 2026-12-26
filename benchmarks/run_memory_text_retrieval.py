@@ -8,7 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from evomind.core.runtime import RunResult
-from evomind.core import retrieval
+from evomind.core import retrieval, semantic
+from evomind.evaluation import paired
 from evomind.memory import evidence, history, notes, policy
 from evomind.storage import projects, store as storage
 from evomind.storage.values import MEMORY_TYPES, normalized
@@ -16,6 +17,7 @@ from evomind.storage.values import MEMORY_TYPES, normalized
 
 DATASET = Path(__file__).with_name("memory-text-retrieval-v1.json")
 TOP_K = 6
+METHODS = ("keyword", "bm25", "embedding", "hybrid")
 
 
 def seed_corpus(store, fixture):
@@ -135,7 +137,7 @@ def evaluate(raw, *, retrieve=policy.search_current):
         ids_by_version = {annotation["version"]: key for key, annotation in corpus.items()}
         with storage.open_store(db_path, clock=lambda: now) as store:
             cases = [score_case(store, case, corpus, ids_by_version, retrieve) for case in fixture["cases"]]
-    modules = (policy, evidence, notes, history, projects, storage, retrieval)
+    modules = (policy, evidence, notes, history, projects, storage, retrieval, semantic, paired)
     fingerprints = {module.__name__: hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
                     for module in modules}
     fingerprints[Path(__file__).name] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
@@ -145,16 +147,66 @@ def evaluate(raw, *, retrieve=policy.search_current):
                 corpus=corpus, metrics=summarize(cases), cases=cases)
 
 
+def compare(base, candidate):
+    if base["dataset_sha256"] != candidate["dataset_sha256"] or base["top_k"] != candidate["top_k"]:
+        raise ValueError("配对检索要求相同题集和返回上限。")
+
+    def score(row, k):
+        if row["excluded_returned"] or row["evidence_failures"]:
+            return False
+        if not row["relevant"]:
+            return not row["ranked"]
+        return 0 < (row["first_relevant_rank"] or 0) <= k
+
+    def group(positive, k):
+        rows = [[r for r in report["cases"] if positive is None or bool(r["relevant"]) == positive]
+                for report in (base, candidate)]
+        return paired.compare_cases(*rows, score=lambda row: score(row, k))
+
+    return {"hit_at_1": group(True, 1), "hit_at_6": group(True, TOP_K),
+            "correct_empty": group(False, TOP_K), "hit_or_empty": group(None, TOP_K)}
+
+
+def measure(raw, method, encoder_dir=None):
+    encoder = semantic.LocalEncoder(encoder_dir) if encoder_dir else None
+    item_bytes = 0
+
+    def ranked(store, query, *, scope):
+        nonlocal item_bytes
+        rows = policy.search_current(store, query, scope=scope, method=method, encoder=encoder)
+        # Same dated representation for both arms, before any reader budget clipping.
+        item_bytes += sum(len(json.dumps(policy.MemoryReader.entry(r, dated=True),
+                                         ensure_ascii=False).encode("utf8")) for r in rows[:TOP_K])
+        return rows
+
+    report = evaluate(raw, retrieve=ranked)
+    report.update(method=method, dated_item_bytes=item_bytes)
+    if encoder_dir:
+        report["encoder_sha256"] = {}
+        for filename in ("model.onnx", "tokenizer.json"):
+            with (encoder_dir / filename).open("rb") as stream:
+                report["encoder_sha256"][filename] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, default=DATASET)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--method", choices=("keyword","bm25","embedding","hybrid"),default="keyword")
+    parser.add_argument("--method", choices=METHODS, default="keyword")
+    parser.add_argument("--baseline", choices=METHODS, help="Pair with a built-in retriever on the same cases")
+    parser.add_argument("--encoder-dir", type=Path, help="Existing local ONNX model for the candidate only")
     args = parser.parse_args()
-    def ranked(store, query, *, scope):
-        return policy.search_current(store,query,scope=scope,method=args.method)
-    report = evaluate(args.dataset.read_bytes(),retrieve=policy.search_current if args.method=="keyword" else ranked)
-    report["method"] = args.method
+    if args.encoder_dir and args.method not in ("embedding", "hybrid"):
+        parser.error("--encoder-dir requires --method embedding or hybrid")
+    raw = args.dataset.read_bytes()
+    report = measure(raw, args.method, args.encoder_dir)
+    if args.baseline:
+        base = measure(raw, args.baseline)
+        report["baseline"] = {key: base[key] for key in ("method", "metrics", "dated_item_bytes", "cases")}
+        report["paired"] = compare(base, report)
+        print("paired retrieval", json.dumps(report["paired"], ensure_ascii=False))
+        print("dated item bytes", base["dated_item_bytes"], report["dated_item_bytes"])
     print(f"{report['dataset']}: {len(report['cases'])} cases, {len(report['corpus'])} memory versions")
     for name, result in report["metrics"].items():
         print(f"{name}: {result['count']}/{result['total']}")

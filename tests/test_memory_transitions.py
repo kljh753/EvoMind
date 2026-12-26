@@ -1,11 +1,13 @@
 import json
+from datetime import UTC, datetime, timedelta
 
 from evomind.core.chat import run_turn
 from evomind.memory.center import change_memory, memory_rows, memory_timeline, set_mode
 from evomind.memory.evidence import resolve_evidence
 from evomind.memory.history import change_access
 from evomind.memory.notes import markdown_views
-from evomind.memory.policy import search_current
+from evomind.memory.policy import MemoryReader, search_current
+from evomind.storage.projects import manage
 from evomind.storage.store import open_store
 
 
@@ -35,6 +37,82 @@ def timeline(store, version, session="a"):
 
 def current(store):
     return search_current(store, TOPIC, scope="a")[0]
+
+
+def test_history_links_only_delivered_versions_and_grounded_reasons(tmp_path):
+    clock = datetime(2026, 1, 1, tzinfo=UTC)
+    with open_store(tmp_path / "history.db", clock=lambda: clock) as store:
+        set_mode(store, "auto", "combined")
+        proposal(store, "first", "我平时偏爱蓝色主题。", "蓝色主题", "ADD")
+        old = current(store)
+        clock += timedelta(days=1)
+        reason = "晚上看屏幕刺眼"
+        proposal(store, "second", f"我因为{reason}，今后偏爱黑色主题。", "黑色主题", "UPDATE",
+                 transition="change", reason=reason)
+        latest = current(store)
+        reader = MemoryReader(store, "a", 4096)
+        rows = reader.history(TOPIC)["items"]
+        assert rows[0]["previous"] == old["id"] and rows[0]["reason"] == reason
+        assert 4096 - reader.remaining == sum(len(json.dumps(r, ensure_ascii=False).encode()) for r in rows)
+        first = {k: v for k, v in rows[0].items() if k not in ("reason", "previous")}
+        size = len(json.dumps(first, ensure_ascii=False).encode())
+        tight = MemoryReader(store, "a", size).history(TOPIC)
+        assert tight == {"items": [first], "omitted_for_budget": 1}
+        prior, = reader.history(TOPIC, at=old["time"])["items"]
+        assert prior["id"] == old["id"] and not prior["current"]
+        assert reader.history(TOPIC, at="yesterday")["error"] == "invalid_arguments"
+        assert not reader.history(TOPIC, at="2025-01-01T00:00:00Z")["items"]
+        assert "reason" not in reader.search(TOPIC)["items"][0]
+
+        def history():
+            return MemoryReader(store, "b", 4096, history_access=True).registry()["memory_history"].handler(topic=TOPIC)
+        assert "reason" not in history()["items"][0]
+        change_access(store, "a", "grant")
+        assert "reason" not in MemoryReader(store, "b", 4096).history(TOPIC)["items"][0]
+        assert history()["items"][0]["reason"] == reason
+        sent = []
+        def model(payload):
+            sent.append(payload)
+            if len(sent) == 1:
+                return {"choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [
+                    {"id": "history", "type": "function", "function": {"name": "memory_history",
+                     "arguments": json.dumps({"topic": TOPIC})}}]}}]}
+            return answer(f"收到。\n[[memory:{old['id']},{latest['id']}]]")
+        turn = run_turn(store, "b", "主题变化的原因？", model, turn_id="why", workspace=True, window=0, budget=4096)
+        assert reason in sent[1]["messages"][-1]["content"]
+        assert turn["result"]["context"]["cited_memory_ids"] == [latest["id"]]
+        project = manage(store, "b", {"action": "create", "name": "隔离"})["id"]
+        manage(store, "b", {"action": "move", "id": project})
+        assert not history()["items"]
+        change_access(store, "a", "revoke")
+        assert not MemoryReader(store, "a", 4096).history(TOPIC)["items"]
+
+
+def test_as_of_never_revives_a_correction_expiry_or_one_off(tmp_path):
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    with open_store(tmp_path / "states.db", clock=lambda: now) as store:
+        set_mode(store, "auto", "combined")
+        proposal(store, "a", "我平时偏爱蓝色主题。", "蓝色主题", "ADD")
+        initial = current(store)["time"]
+        now += timedelta(days=1)
+        proposal(store, "b", "我今后喜欢黑色主题。", "黑色主题", "UPDATE", transition="change")
+        mistaken = current(store)["time"]
+        now += timedelta(days=1)
+        proposal(store, "c", "我更正一下，我一直喜欢白色主题。", "白色主题", "UPDATE", transition="correction")
+        proposal(store, "d", "仅本次请用绿色主题。", "绿色主题", "NOOP", transition="temporary")
+        deadline = (now + timedelta(days=1)).isoformat()
+        proposal(store, "e", f"我在演示时喜欢橙色主题，有效期到{deadline}。", "橙色主题", "ADD",
+                 condition="演示时", valid_until=deadline)
+        reader = MemoryReader(store, "a", 8192)
+        assert not reader.history(TOPIC, at=mistaken)["items"]
+        assert reader.history(TOPIC, at=initial)["items"][0]["value"] == "蓝色主题"
+        head = reader.history(TOPIC)["items"][0]
+        assert head["value"] == "白色主题" and "previous" not in head
+        assert reader.history(TOPIC, condition="演示时")["items"][0]["value"] == "橙色主题"
+        assert not reader.history(TOPIC, condition="演示")["items"]
+        earlier = now.isoformat()
+        now += timedelta(days=2)
+        assert not reader.history(TOPIC, at=earlier, condition="演示时")["items"]
 
 
 def test_long_term_exception_correction_and_inherited_invalidation(tmp_path):

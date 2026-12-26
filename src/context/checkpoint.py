@@ -87,7 +87,7 @@ def save_checkpoint(store, session, *, goal, constraints, next_step, source, bas
     return {"status": "saved", "version": version, "source": source}
 
 
-def load_checkpoint(store, session):
+def load_checkpoint(store, session, *, include_spans=False):
     """Project the latest checkpoint and its source from a single read snapshot."""
     nested = store.db.in_transaction
     with (nullcontext() if nested else store.db):
@@ -103,6 +103,8 @@ def load_checkpoint(store, session):
             origin = _authorized_source(store, session, row["source"])
             if origin is not None:
                 spans = json.loads(row["constraint_spans"])
+                if not spans or any(not 0 <= a < b <= len(origin["user_text"]) for a, b in spans):
+                    return {"status": "unavailable", "version": row["version"]}
                 first = store.db.execute("SELECT source FROM task_checkpoints WHERE session=? AND version=1",
                                          (session,)).fetchone()
                 detail = None
@@ -111,26 +113,38 @@ def load_checkpoint(store, session):
                         WHERE session=? AND version=?""", (session,row["version"])).fetchone()
                 return {"status": "available", "version": row["version"], "source": row["source"],
                         "id": first[0], "session":session, "project":row["project"],
+                        **({"constraint_spans": spans} if include_spans else {}),
                         **(dict(detail) if detail else {"state":"active","progress":"","blockers":""}),
                         "goal": row["goal"], "constraints": [origin["user_text"][a:b] for a, b in spans],
                         "next_step": row["next_step"], "memory_ids": json.loads(origin["memory_ids"])}
         return {"status": "unavailable", "version": row["version"]}
 
 
-def checkpoint_options(store, session):
+def checkpoint_options(store, session, *, task_id=None, include_spans=False):
     """An ungrouped session never inherits another ungrouped session's task."""
     nested = store.db.in_transaction
     with (nullcontext() if nested else store.db):
         if not nested:
             store.db.execute("BEGIN")
         project = _project(store,session)
-        owners = [session]
-        if project is not None:
-            owners.extend(r[0] for r in store.db.execute("""SELECT session FROM project_sessions
-                WHERE project=? AND session!=? ORDER BY session""", (project,session)))
+        if task_id is not None:
+            if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_checkpoints'").fetchone():
+                return []
+            # Resolve the first source via the event PK, then the (session, version)
+            # key. Only load and authorize the latest checkpoint for that owner.
+            owners = [r[0] for r in store.db.execute("""SELECT c.session FROM events e
+                JOIN task_checkpoints c ON c.session=e.session AND c.version=1 AND c.source=e.id
+                LEFT JOIN project_sessions p ON p.session=c.session
+                WHERE e.id=? AND (c.session=? OR p.project=?)""",
+                (task_id, session, project))]
+        else:
+            owners = [session]
+            if project is not None:
+                owners.extend(r[0] for r in store.db.execute("""SELECT session FROM project_sessions
+                    WHERE project=? AND session!=? ORDER BY session""", (project,session)))
         options = []
         for owner in owners:
-            task = load_checkpoint(store,owner)
+            task = load_checkpoint(store, owner, include_spans=include_spans)
             if task["status"] == "available" and task["state"] != "done":
                 options.append(task)
         return options
@@ -138,12 +152,29 @@ def checkpoint_options(store, session):
 
 def resume_checkpoint(store, session, text):
     selected = re.search(r"#([0-9]{1,18})", text)
-    options = checkpoint_options(store,session)
-    if selected:
-        options = [r for r in options if r["id"] == int(selected[1])]
+    options = checkpoint_options(store, session, task_id=int(selected[1]) if selected else None, include_spans=True)
     if len(options)>1:
         return {"status":"ambiguous","choices":[(r["id"],r["goal"]) for r in options]}
     return options[0] if options else {"status":"unavailable"}
+
+
+def constraints_delivered(checkpoint, messages, readers):
+    """A checkpoint or an unrelated excerpt alone does not verify user instructions."""
+    calls = {call["id"] for msg in messages if msg["role"] == "assistant"
+             for call in msg.get("tool_calls", ()) if call["function"]["name"] in readers}
+    missing = dict(zip(map(tuple, checkpoint["constraint_spans"]), checkpoint["constraints"], strict=True))
+    for msg in messages:
+        if msg["role"] != "tool" or msg["tool_call_id"] not in calls:
+            continue
+        for item in json.loads(msg["content"]).get("items", ()):
+            if (item["source"] != checkpoint["source"] or item["role"] != "user"
+                    or item["session"] != checkpoint["session"]):
+                continue
+            offset = item.get("start", 0)
+            for a, b in list(missing):
+                if a >= offset and item["text"][a-offset:b-offset] == missing[a, b]:
+                    del missing[a, b]
+    return not missing
 
 
 def unresolved_calls(store, session):

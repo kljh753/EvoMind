@@ -65,6 +65,8 @@ def test_held_out_scoring_and_split_guard():
     path = Path(__file__).resolve().parents[1] / "benchmarks/skill-reuse-v1.json"
     raw = path.read_bytes()
     report = evaluate(raw)
+    assert report["learned_vs"]["no_library"]["both_passed"] == 6
+    assert report["learned_vs"]["static"]["net_gain"] == 0
     for group in report["groups"]:
         assert group["passed"] == group["total"] == 6 and group["tool_calls"] == 12
         assert all(all(c["checks"].values()) for c in group["cases"])
@@ -72,6 +74,23 @@ def test_held_out_scoring_and_split_guard():
     data["cases"][0]["project"] = data["training"]["project"]
     with pytest.raises(ValueError, match="重合"):
         evaluate(json.dumps(data))
+
+
+def test_chat_skill_menu_distinguishes_loading_execution_and_negative_control():
+    path = Path(__file__).resolve().parents[1] / "benchmarks/skill-reuse-v1.json"
+    report = evaluate(path.read_bytes(), runtime=True)["runtime"]
+    assert report["scripted"] and report["paired"]["total"] == 6
+    assert report["paired"]["both_passed"] == 6 and report["paired"]["net_gain"] == 0
+    assert not any(r["offered"] or r["loaded"] for r in report["base"])
+    rows = {r["id"]: r for r in report["candidate"]}
+    assert rows["new-project"]["sequence_after_load"]
+    assert rows["unknown-project"]["loaded"] and not rows["unknown-project"]["sequence_after_load"]
+    assert rows["paper-only"]["offered"] and not rows["paper-only"]["loaded"]
+    assert rows["paper-only"]["tools"] == ["get_project"]
+    base, candidate = report["totals"]["base"], report["totals"]["candidate"]
+    assert candidate["loaded"] == candidate["tools"] - base["tools"] == 5
+    assert candidate["requests"] - base["requests"] == 5
+    assert candidate["estimated_input"] > base["estimated_input"]
 
 
 def test_v3_upgrade_preserves_legacy_evidence_and_skill_source(tmp_path):

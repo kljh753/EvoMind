@@ -64,3 +64,30 @@ def test_pending_edit_and_rejection_keep_active_version_and_blocked_sources_do_n
     result = subprocess.check_output([sys.executable, "-B", "-X", "utf8", "-m", "evomind",
                                       "--db", str(db), "--session", "a", "skills"], encoding="utf8")
     assert json.loads(result)[0]["active_version"] == 1
+
+
+def test_library_streams_old_and_multi_skill_receipts_once(tmp_path):
+    from evomind.core.chat import ChatRunResult
+    from evomind.skills.library import uses
+
+    with open_store(tmp_path / "usage.db") as store:
+        first, _ = seed(store, "a")
+        second, _ = seed(store, "b")
+        primary = {"id": first, "version": 1}
+        other = {"id": second, "version": 1}
+        for key, extra in (("old", {}), ("multi", {"used_skills": [primary, other, other]})):
+            store.begin_turn("a", key, "只读任务")
+            store.finish_turn("a", key, ChatRunResult("完成", "final_answer", [], [],
+                              {"used_skill": primary, **extra}))
+        run = store.turn("a", "multi")["run_id"]
+        change_skill(store, "a", dict(action="feedback", id=first, version=1, run=run, note="仅第一项"))
+        queries = []
+        store.db.set_trace_callback(queries.append)
+        items = {r["id"]: r["uses"] for r in library(store, "a")}
+        store.db.set_trace_callback(None)
+        assert sum("JOIN method_feedback" in q for q in queries) == 1
+        assert items[first] == uses(store, first)
+        assert [r["id"] for r in items[first]] == [run, store.turn("a", "old")["run_id"]]
+        assert [r["feedback"] for r in items[first]] == ["仅第一项", None]
+        assert len(items[second]) == 1 and items[second][0]["feedback"] is None
+        assert items[second][0]["version"] == 1 and items[second][0]["outcome"] == "final_answer"

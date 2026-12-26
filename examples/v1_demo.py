@@ -66,7 +66,8 @@ def continuity(root):
             if getattr(payload,"phase",None)=="summary":
                 return answer(json.dumps({"items":[dict(kind="constraint",source=first,quote="只读归档 B17",
                                                       text="归档 B17 只能读取")]}))
-            assert "归档 B17 只能读取" in json.dumps(payload,ensure_ascii=False)
+            wire = json.dumps(payload,ensure_ascii=False)
+            assert "只读归档 B17" in wire and "归档 B17 只能读取" not in wire
             return answer("约束保留。")
         t = run_turn(store,"a","需要注意什么？",provider,turn_id="c",workspace=True,
                      history_bytes=300,compaction="fixed",input_token_limit=6200)

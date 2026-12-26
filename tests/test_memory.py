@@ -122,7 +122,9 @@ def test_short_topic_and_partially_fitting_evidence(tmp_path):
 
 def test_paired_memory_evaluation_retains_known_failure():
     dataset = Path(__file__).resolve().parents[1] / "benchmarks/memory-v1.json"
-    window, memory = evaluate(dataset.read_bytes(), selector="qualified")["groups"]
+    report = evaluate(dataset.read_bytes(), selector="qualified")
+    window, memory = report["groups"]
+    assert report["memory_vs_window"]["net_gain"] == 5 / 12
     assert (window["passed"], memory["passed"], memory["total"]) == (6, 11, 12)
     assert [r["id"] for r in memory["cases"] if not r["passed"]] == ["lexical-miss"]
 

@@ -58,3 +58,32 @@ def test_injected_word_vectors_are_ranked_independently_of_keyword_matches():
     assert rank_text("car",docs,vectors=vectors) == [2]
     assert not rank_text("unrelated",docs,vectors=vectors)
     assert rank_text("localRoot",[(1,"local_root","")],method="bm25") == [1]
+
+
+def test_paired_retrieval_keeps_hit_and_abstention_denominators_separate():
+    from benchmarks.run_memory_text_retrieval import compare, measure
+    raw = DATASET.read_bytes()
+    base, candidate = measure(raw, "keyword"), measure(raw, "hybrid")
+    candidate["cases"].reverse()
+    change = compare(base, candidate)
+    assert change["hit_at_1"]["total"] == 20 and change["correct_empty"]["total"] == 6
+    assert change["hit_at_1"]["net_gain"] == 1 / 20
+    assert change["hit_or_empty"]["total"] == 26
+    assert change["hit_at_6"]["regression"] == change["correct_empty"]["regression"] == 0
+    candidate["dataset_sha256"] = "different"
+    with pytest.raises(ValueError):
+        compare(base, candidate)
+
+
+def test_paired_counts_preserve_ids_and_reject_invalid_pairs():
+    from evomind.evaluation.paired import compare_cases, paired
+    a, b = dict(id="a", passed=False), dict(id="b", passed=True)
+    report = compare_cases([a, b], [{**b, "passed": False}, {**a, "passed": True}])
+    assert report["benefit_ids"] == ["a"] and report["regression_ids"] == ["b"]
+    assert report["net_gain"] == 0 and paired([])["net_gain"] is None
+    with pytest.raises(ValueError):
+        compare_cases([a, b], [a, a])
+    with pytest.raises(ValueError):
+        compare_cases([a], [b])
+    with pytest.raises(ValueError):
+        paired([("a", True, None)])

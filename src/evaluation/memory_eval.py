@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from evomind.context.builder import build_context
+from evomind.evaluation.paired import compare_cases
 from evomind.storage.store import open_store
 
 
@@ -53,11 +54,13 @@ def evaluate(raw: bytes, selector: str = "paraphrase") -> dict:
                     })
             groups.append({"mode": mode, "passed": sum(r["passed"] for r in rows), "total": len(rows),
                            "context_bytes": sum(r["context_bytes"] for r in rows), "cases": rows})
-    files = ("storage/store.py", "context/builder.py", "evaluation/memory_eval.py", "context/paraphrase.py", "storage/values.py")
+    files = ("storage/store.py", "context/builder.py", "evaluation/memory_eval.py", "evaluation/paired.py",
+             "context/paraphrase.py", "storage/values.py")
     return {
         "dataset": data["version"], "sha256": hashlib.sha256(raw).hexdigest(), "selector": selector,
         "code_sha256": {f: hashlib.sha256((Path(__file__).resolve().parents[1] / f).read_bytes()).hexdigest() for f in files},
         "window_size": 2, "default_evidence_budget_bytes": 256, "groups": groups,
+        "memory_vs_window": compare_cases(groups[0]["cases"], groups[1]["cases"]),
         "elapsed_seconds": perf_counter() - start, "model_calls": 0, "model_tokens": 0,
     }
 
@@ -72,6 +75,7 @@ def main():
     for group in report["groups"]:
         failed = [c["id"] for c in group["cases"] if not c["passed"]]
         print(f"{group['mode']}：{group['passed']}/{group['total']}，未通过 {failed}")
+    print("memory vs window", json.dumps(report["memory_vs_window"], ensure_ascii=False))
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
