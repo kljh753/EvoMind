@@ -93,6 +93,23 @@ async function main(){
     assert.equal(await page.locator("#memory-tabs button").count(),3);
     assert.equal(await page.locator("#short").count(),0);
     await shot("memory");
+    const graph = page.getByRole("dialog",{name:/记忆演化关系图/});
+    const timelineReads = [];
+    page.on("request",request=>{
+      const url=new URL(request.url());
+      if(url.pathname==="/api/memory" && url.searchParams.has("timeline"))timelineReads.push(url);
+    });
+    await page.getByText("演化时间线",{exact:true}).click();
+    await page.locator("#memories ol").getByText("纠正旧值").waitFor();
+    await btn("演化关系图").click();
+    await graph.locator(".evo-detail").getByText(/研究历史搜索/).waitFor();
+    assert.equal(await graph.locator(".evo-version").count(),2);
+    assert.equal(await graph.locator(".evo-edge").innerText(),"纠正");
+    await graph.getByRole("button",{name:"上一个事件"}).click();
+    await graph.locator("blockquote").filter({hasText:note}).waitFor();
+    await page.keyboard.press("Escape");
+    await graph.waitFor({state:"hidden"});
+    assert.equal(timelineReads.length,1);
     await Promise.all([page.waitForURL(u=>u.pathname==="/settings"),page.locator("#privacy").click()]);
     await expectPost("/api/history/access","grant",()=>privacySource.getByRole("button",{name:"授权已有回合",exact:true}).click());
     await privacySource.getByRole("button",{name:"撤销授权",exact:true}).waitFor();

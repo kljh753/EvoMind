@@ -105,7 +105,11 @@ EvoMind 将文本记忆分为事实、偏好和经验。新库默认关闭自动
 - **混合检索。** `combined` 模式下，`memory_search` 用 [Reciprocal Rank Fusion](src/core/retrieval.py) 融合 BM25 和向量相似度。配置[本地语义模型](src/core/semantic.py)后，长期记忆和获准历史都支持句向量检索。先过滤权限再编码，向量不写入数据库。
 - **时间与变化。** [时间线索](src/memory/timeline.py)以发言日期解释“昨天”“上个月”等表达。模型可用 [`memory_history`](src/memory/policy.py) 按主题、时间和适用条件查版本。变化原因须能在当前获准读取的用户原文中核对。
 - **证据回溯。** [历史检索](src/memory/history.py)可在单独授权后找回未被提取的原话。`MEMORY.md` 和 `preferences.md` 是从 SQLite 生成的视图。
-- **Memory Inspector。** 在记忆中心筛选条目、查看演化时间线、纠正或停用旧值。[回答引用](src/memory/citations.py)只接受本轮实际提供且仍有效的版本。模型声明引用并不能证明它对回答的因果影响。
+- **Memory Inspector。** 在记忆中心筛选条目、展开时间线或查看演化关系图。实线连接长期版本，虚线标出单次例外和到期事件。点击节点可核对当时的值、变化原因及获准原话。[回答引用](src/memory/citations.py)只接受本轮实际提供且仍有效的版本。模型声明引用并不能证明它对回答的因果影响。
+
+运行 `python examples/memory_evolution.py` 可在临时库中[离线演示](examples/memory_evolution.py)周报接收时间的变化。打开终端显示的 `/memory` 地址，点击「演化关系图」，用左右方向键逐个查看事件。示例使用合成对话和脚本回放，无需 API Key。按 Ctrl+C 退出后清理临时库。
+
+![记忆演化关系图，展示四个周报时间版本、单次例外、到期事件及变化依据](docs/images/memory-evolution.png)
 
 ### LongMemEval-S
 

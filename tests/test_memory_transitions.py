@@ -1,6 +1,8 @@
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from evomind.core.chat import run_turn
 from evomind.memory.center import change_memory, memory_rows, memory_timeline, set_mode
 from evomind.memory.evidence import resolve_evidence
@@ -204,3 +206,31 @@ def test_timeline_redacts_revoked_source_and_reason(tmp_path):
         rows = timeline(store, version)
         assert [entry["version"] for entry in rows] == [old, version]
         assert all(entry["reason"] is None and entry["evidence"] is None and entry["value"] is None for entry in rows)
+
+
+def test_offline_graph_demo_preserves_parents_and_respects_revocation(tmp_path):
+    from examples.memory_evolution import SESSION, TOPIC as demo_topic, seed
+
+    db = tmp_path / "graph.db"
+    seed(db)
+    with pytest.raises(ValueError):
+        seed(db)
+    with open_store(db) as store:
+        row, = memory_rows(store, latest=True)
+        assert row["subject"] == demo_topic and row["status"] == "active"
+        events = memory_timeline(store, row, SESSION)
+        assert [e["kind"] for e in events] == ["created", "temporary", "corrected", "expired", "renewed", "changed"]
+        first, once, correction, expiry, renewal, change = events
+        assert first["version"] == once["previous"] == correction["previous"]
+        assert once["version"] is None and "周二" in once["evidence"]["text"]
+        assert expiry["version"] == correction["version"] == renewal["previous"]
+        assert change["previous"] == renewal["version"] and change["value"] == "周五 17:00"
+        assert change["reason"] in change["evidence"]["text"]
+        store.note("other", "独立会话")
+        project = manage(store, "other", {"action": "create", "name": "隔离"})["id"]
+        manage(store, "other", {"action": "move", "id": project})
+        assert memory_timeline(store, row, "other") == []
+        change_access(store, SESSION, "revoke")
+        hidden = memory_timeline(store, row, SESSION)
+        assert len(hidden) == len(events)
+        assert all(e["value"] is None and e["reason"] is None and e["evidence"] is None for e in hidden)

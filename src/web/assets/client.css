@@ -217,6 +217,77 @@ summary {cursor:pointer;color:#464650;font-size:13px;margin:5px 0}
 #reviews {margin-top:6px}
 #memories + h2 {margin-top:16px}
 
+/* The memory graph uses plain controls. Connectors need no layout script. */
+.memory-heading,#evolution header,.evo-controls,.evo-version>span {display:flex;align-items:center;justify-content:space-between;gap:10px}
+.memory-content article .evo-open {display:flex;align-items:center;gap:6px;flex:none;margin:0;background:#f0f6f3;color:var(--moss);border-color:#d5e6dd;font-size:13px}
+.memory-content article .evo-open:hover {background:#e1efe8}
+#evolution {width:min(1080px,calc(100% - 36px));max-width:none;max-height:calc(100dvh - 36px);padding:0;border:0;box-shadow:0 24px 80px #14251c30;overscroll-behavior:contain;overflow-wrap:anywhere}
+#evolution::backdrop {background:#17231f59}
+#evolution header {padding:21px 28px 15px;align-items:flex-start}
+#evo-label {font-size:12px;color:var(--moss);font-weight:600}
+#evo-title {font-size:22px;line-height:1.4;margin:4px 0}
+#evo-scope {margin:0;font-size:13px}
+#evolution header button,.evo-controls button {display:grid;place-items:center;flex:none;padding:0;width:34px;height:34px}
+#evolution header button {font-size:23px;border:0;color:var(--muted)}
+.evo-notice {padding:20px 28px}
+.evo-controls {padding:0 28px 13px;gap:8px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.evo-legend {display:flex;gap:16px;margin-left:20px;font-size:12px}
+.evo-legend span::before {content:"";display:inline-block;width:22px;margin:0 6px 4px 0;border-bottom:1px solid #507965}
+.evo-legend span+span::before {border-bottom:1px dashed #906023}
+.evo-controls button:first-of-type {margin-left:auto}
+.evo-controls button:first-of-type .icon {transform:rotate(180deg)}
+.evo-position {min-width:46px;text-align:center}
+.evo-stage {overflow:auto;max-height:min(52dvh,440px);overscroll-behavior:contain;border-block:1px solid #dfe7e3;background:radial-gradient(#d9e1dd .85px,transparent 1px) 0 0/16px 16px,#f6f9f7}
+.evo-track {display:flex;align-items:flex-start;justify-content:center;min-width:max-content;gap:14px;padding:40px 32px}
+.evo-column {width:178px;flex:none}
+.evo-version,.evo-event {position:relative;text-align:left;box-shadow:0 2px 4px #17392c08;transition:border-color .15s,background-color .15s,box-shadow .15s}
+.evo-version {display:flex;flex-direction:column;justify-content:space-between;width:100%;height:122px;padding:13px 15px;border-radius:12px;border-color:#cedad4}
+.evo-version>span {width:100%;color:var(--muted);font-size:12px}
+.evo-version b {font:600 13px ui-monospace,Consolas,monospace;color:var(--ink)}
+.evo-version strong {font-size:16px;max-width:100%;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.evo-track time {font-size:12px;color:var(--muted)}
+.evo-version[data-status="active"]>span span {color:var(--moss);font-weight:600}
+.evo-version[data-status="active"]>span span::before {content:"";display:inline-block;background:#30805f;border-radius:50%;width:6px;height:6px;margin:0 5px 2px 0}
+.evo-edge {position:relative;width:66px;flex:none;margin:32px -10px 0;padding-bottom:10px;text-align:center;font-size:12px;color:#50675e;border-bottom:1.5px solid #7c988a}
+.evo-edge::after {content:"";position:absolute;right:1px;bottom:-4px;width:6px;height:6px;border-top:1.5px solid;border-right:1.5px solid;transform:rotate(45deg)}
+.evo-event {--branch:#906023;display:flex;align-items:center;justify-content:space-between;gap:4px;margin:18px 0 0 22px;width:calc(100% - 22px);height:52px;padding:0 10px;border-color:#ead9bd;color:var(--branch);font-size:12px}
+.evo-event[data-kind="expired"] {--branch:var(--danger);border-color:#e7cec9}
+.evo-column .evo-event::before {content:"";position:absolute;left:-14px;bottom:50%;width:13px;height:45px;border-left:1px dashed var(--branch);border-bottom:1px dashed var(--branch);border-bottom-left-radius:8px;opacity:.68;pointer-events:none}
+.evo-event+.evo-event::before {height:70px}
+.evo-track button:hover {border-color:#709383;background:#fbfffc;box-shadow:0 3px 9px #1b473c12}
+.evo-track button[aria-pressed="true"] {border-color:var(--moss);background:#edf7f1;box-shadow:0 0 0 1px var(--moss),0 4px 14px #17392c10}
+.evo-track .evo-event[aria-pressed="true"] {border-color:var(--branch);background:var(--canvas);box-shadow:0 0 0 1px var(--branch)}
+.evo-detail {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:26px;padding:22px 28px;min-height:184px;max-height:32dvh;overflow:auto}
+.evo-detail>div+div {border-left:1px solid var(--line);padding-left:26px}
+.evo-detail h3 {font-size:14px}
+.evo-detail small {display:block;margin:4px 0 7px}
+.evo-detail blockquote {border-color:#8db5a4;color:var(--ink);white-space:pre-wrap}
+.evo-values {display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 10px;margin:10px 0}
+.evo-values span {color:var(--muted)}
+.evo-values strong {color:var(--ink);font-size:15px}
+@media(max-width:1034px) {
+  .evo-track {gap:8px;padding:26px 14px}
+  .evo-edge {width:clamp(32px,5vw,58px);margin-inline:-4px}
+  .evo-column {width:clamp(122px,17.5vw,178px)}
+  .evo-version {padding:11px 9px}
+  .evo-version>span {gap:3px}
+  .evo-event {flex-direction:column;justify-content:center;gap:0;padding:0 7px}
+}
+@media(max-width:720px) {
+  #evolution {width:calc(100% - 16px);max-height:calc(100dvh - 16px)}
+  #evolution header,.evo-detail {padding:16px}
+  #evo-title {font-size:19px}
+  .evo-controls {padding:0 16px 12px}
+  #evolution header button,.evo-controls button,.memory-content article .evo-open {min-width:44px;min-height:44px}
+  .evo-legend {display:none}
+  .evo-column {width:clamp(115px,calc(50vw - 45px),178px)}
+  .evo-detail {grid-template-columns:minmax(0,1fr);gap:14px;max-height:none}
+  .evo-detail>div+div {border-left:0;padding:12px 0 0;border-top:1px solid var(--line)}
+}
+@media(prefers-reduced-motion:reduce) {
+  .evo-track button {transition:none}
+}
+
 /* Optional memory observation */
 #inspector {min-width:0;min-height:0;display:flex;flex-direction:column;background:#fafafa;border-left:1px solid var(--line);overscroll-behavior:contain}
 #inspector>header {padding:8px 14px}

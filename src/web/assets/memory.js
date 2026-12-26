@@ -30,7 +30,9 @@ function reviewCard(row) {
 function memoryCard(row) {
   const card = node("article");
   card.id="version-"+row.id;
-  card.append(node("h3", row.topic), node("p", row.value ?? "来源已不可用。"),
+  const heading = node("div", null, "memory-heading");
+  heading.append(node("h3", row.topic));
+  card.append(heading, node("p", row.value ?? "来源已不可用。"),
     node("small", [types[row.type], scopeLabel(row), statuses[row.status], "版本 #" + row.id, new Date(row.time).toLocaleString()].join(" · ")));
   if(row.condition) card.append(node("small", "适用条件 · " + row.condition));
   const use=state.version_usage?.[row.id];
@@ -75,16 +77,32 @@ function memoryCard(row) {
       message(enabled ? "已停用记忆。" : "已恢复记忆。");
     }));
   }
-  if(row.scope === state.scope) card.append(timeline(row));
+  if(row.scope === state.scope){
+    const graph = node("button","演化关系图","evo-open");
+    graph.setAttribute("aria-haspopup","dialog");
+    graph.prepend(icon("layers"));
+    heading.append(graph);
+    card.append(timeline(row, graph));
+  }
   return card;
 }
-function timeline(row) {
-  const details = node("details");
+function timeline(row, graph) {
+  const details = node("details",null,"memory-timeline");
   details.append(node("summary", "演化时间线"));
+  const read = () => api("/api/memory?" + new URLSearchParams({version:row.id, session, timeline:1}));
+  // Only an expanded timeline holds a shared snapshot of its authorized entries.
+  let opened;
+  graph.onclick = () => showEvolution(row, (details.open && opened) || read());
   details.ontoggle = async () => {
-    if (!details.open || details.childElementCount > 1) return;
+    if (!details.open) {
+      opened = null;
+      details.replaceChildren(details.firstElementChild);
+      return;
+    }
+    const request = opened = read();
     try {
-      const entries = await api("/api/memory?" + new URLSearchParams({version:row.id, session, timeline:1}));
+      const entries = await request;
+      if (opened !== request || !details.open) return;
       const list = node("ol");
       for (const entry of entries) {
         const item = node("li");
@@ -101,10 +119,159 @@ function timeline(row) {
         list.append(item);
       }
       details.append(list.childElementCount ? list : node("p", "没有可查看的变化记录。"));
-    } catch (error) { message(error.message); }
+    } catch (error) {
+      if (opened === request) { opened = null; details.open = false; message(error.message); }
+    }
   };
   return details;
 }
+async function showEvolution(row, request) {
+  const dialog = el("evolution"), body = el("evo-body");
+  const loading = node("p","正在读取演化记录…","evo-notice");
+  loading.setAttribute("role","status");
+  el("evo-title").textContent = row.topic;
+  el("evo-scope").textContent = [types[row.type], scopeLabel(row), row.condition].filter(Boolean).join(" · ");
+  body.replaceChildren(loading);
+  dialog.showModal();
+  try {
+    const entries = await request;
+    if (!dialog.open || !loading.isConnected) return;
+    if (!entries.length) { loading.textContent = "当前会话没有可查看的演化记录。"; return; }
+    drawEvolution(body, entries);
+  } catch (error) { loading.textContent = error.message; }
+}
+el("evolution").onclose = event => {
+  if (event.target.open) return;
+  event.target.onkeydown = null;
+  el("evo-body").replaceChildren();
+  el("evo-title").textContent = el("evo-scope").textContent = "";
+};
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return;
+  // A different tab may revoke access. Do not keep an old graph for the next visit.
+  el("evolution").close();
+  for (const list of document.querySelectorAll(".memory-timeline[open]")) list.open = false;
+});
+
+function evolutionDetail(entry, versions) {
+  const change = node("div"), source = node("div");
+  const prior = versions.get(entry.previous);
+  const label = transitions[entry.kind] || transitions.legacy;
+  const time = new Date(entry.time).toLocaleString();
+  change.append(node("h3",label), node("small",time));
+  if (entry.kind === "temporary") {
+    change.append(node("p","仅适用于当次请求，未改写长期版本 #" + entry.previous + "。"));
+  } else if (entry.kind === "expired") {
+    change.append(node("p","版本 #" + entry.version + " 已到期，停止用于默认检索。"));
+  } else {
+    const values = node("div",null,"evo-values");
+    if (prior) values.append(node("span","#" + prior.version + " " + (prior.value ?? "内容不可用")),node("span","→"));
+    values.append(node("strong","#" + entry.version + " " + (entry.value ?? "内容不可用")));
+    change.append(values);
+    if (entry.valid_until) change.append(node("small","有效期截至 " + new Date(entry.valid_until).toLocaleString()));
+  }
+  if (entry.reason) change.append(node("p","变化原因 · " + entry.reason));
+  const evidence = entry.evidence;
+  if (entry.kind === "expired") {
+    source.append(node("h3","到期依据"), node("p","按该版本保存的有效期判定，不产生新版本。"));
+  } else if (evidence) {
+    source.append(node("h3",entry.kind === "renewed" ? "沿用的原始证据" : "用户原话"),
+      node("small",evidence.session + " · 回合 #" + evidence.run_id), node("blockquote",evidence.text));
+  } else {
+    source.append(node("h3","来源与证据"),node("p","当前没有可查看的原话。"));
+  }
+  return [change, source];
+}
+
+function drawEvolution(body, entries) {
+  // Expiry shares a version ID, and a one-off exception has no ID of its own.
+  // Use the chronological event index for selection and the version ID for edges.
+  const versions = new Map(), columns = new Map();
+  const stage = node("div",null,"evo-stage"), track = node("div",null,"evo-track");
+  const controls = node("div",null,"evo-controls"), position = node("span",null,"evo-position");
+  const detail = node("div",null,"evo-detail");
+  detail.setAttribute("aria-live","polite");
+  const edges = {changed:"变更", corrected:"纠正", renewed:"续期"};
+  const buttons = entries.map((entry, index) => {
+    const side = entry.kind === "temporary" || entry.kind === "expired";
+    const button = node("button",null,side ? "evo-event" : "evo-version");
+    button.dataset.kind = entry.kind;
+    button.setAttribute("aria-pressed","false");
+    const date = node("time",new Date(entry.time).toLocaleDateString("zh-CN",{month:"short",day:"numeric"}));
+    date.dateTime = entry.time;
+    if (side) {
+      button.append(node("strong",entry.kind === "temporary" ? "仅本次例外" : "偏好到期"), date);
+    } else {
+      versions.set(entry.version,entry);
+      const meta = node("span");
+      meta.append(node("b","#" + entry.version),node("span",entry.status === "active" ? "当前有效" : statuses[entry.status]));
+      button.dataset.status = entry.status;
+      button.append(meta, node("strong",entry.value ?? "内容不可用"),date);
+      const column = node("div",null,"evo-column");
+      column.dataset.version = entry.version;
+      column.append(button);
+      columns.set(entry.version,column);
+    }
+    button.onclick = () => select(index);
+    return button;
+  });
+  let previous;
+  for (const [id, entry] of versions) {
+    // Never invent a transition across a missing link in a legacy record.
+    if (previous && entry.previous === previous) {
+      track.append(node("span",edges[entry.kind] || "更新","evo-edge"));
+    }
+    track.append(columns.get(id));
+    previous = id;
+  }
+  entries.forEach((entry, index) => {
+    if (entry.kind === "temporary" || entry.kind === "expired") {
+      const owner = entry.kind === "temporary" ? entry.previous : entry.version;
+      (columns.get(owner) || track).append(buttons[index]);
+    }
+  });
+  const back = node("button"), next = node("button");
+  for (const [button, name] of [[back,"上一个事件"],[next,"下一个事件"]]) {
+    button.append(icon("chevron"));
+    button.setAttribute("aria-label",name);
+    button.title = name;
+  }
+  controls.append(node("span",versions.size + " 个版本 · " + entries.length + " 个事件"));
+  if (entries.length > versions.size) {
+    const legend = node("span",null,"evo-legend");
+    legend.append(node("span","版本演化"),node("span","例外或到期"));
+    controls.append(legend);
+  }
+  controls.append(back,position,next);
+  stage.append(track);
+  body.replaceChildren(controls,stage,detail);
+  let selected = -1;
+  function select(index) {
+    if (index < 0 || index >= entries.length) return;
+    buttons[selected]?.setAttribute("aria-pressed","false");
+    selected = index;
+    const button = buttons[index];
+    button.setAttribute("aria-pressed","true");
+    back.disabled = index === 0;
+    next.disabled = index === entries.length - 1;
+    position.textContent = (index + 1) + " / " + entries.length;
+    detail.replaceChildren(...evolutionDetail(entries[index], versions));
+    detail.scrollTop = 0;
+    button.scrollIntoView({block:"nearest",inline:"center"});
+  }
+  back.onclick = () => select(selected - 1);
+  next.onclick = () => select(selected + 1);
+  el("evolution").onkeydown = event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = {ArrowLeft:selected - 1, ArrowRight:selected + 1, Home:0, End:entries.length - 1}[event.key];
+    if (!Number.isInteger(target)) return;
+    event.preventDefault();
+    select(target);
+    buttons[selected].focus({preventScroll:true});
+  };
+  select(entries.length - 1);
+}
+
 function scopeLabel(row) {
   return row.project || (row.scope === "workspace" ? "未分组" : "已解散项目 " + row.scope.split(":")[1]);
 }

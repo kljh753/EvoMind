@@ -23,4 +23,12 @@
   <input id="media-search" type="search" aria-label="搜索文件名、描述或转录" placeholder="搜索文件名、描述或转录">
   <div class="history-filters"><label>媒体类型<select id="media-kind"><option value="">全部类型</option><option value="image">图片</option><option value="audio">音频</option><option value="video">视频</option></select></label>
   <label>所属项目<select id="media-project"><option value="">所有项目</option><option value="0">未分组</option></select></label></div>
-  <div id="media-list"></div></section></div></main></body></html>
+  <div id="media-list"></div></section></div></main>
+<dialog id="evolution" aria-labelledby="evo-label evo-title">
+  <header>
+    <div><span id="evo-label">记忆演化关系图</span><h2 id="evo-title"></h2><p id="evo-scope"></p></div>
+    <button type="button" aria-label="关闭关系图" title="关闭关系图" data-close-dialog>×</button>
+  </header>
+  <div id="evo-body"></div>
+</dialog>
+</body></html>
