@@ -5,10 +5,19 @@ import json
 import os
 from collections import OrderedDict
 from concurrent.futures import Future
+from dataclasses import dataclass
 from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
 from threading import Lock
+
+
+@dataclass(frozen=True)
+class EncodedDocuments:
+    """Original row order, plus the positions of each exact quantization batch."""
+
+    matrix: object
+    batches: dict
 
 
 class LocalEncoder:
@@ -36,12 +45,14 @@ class LocalEncoder:
         if not {"input_ids", "attention_mask"} <= self.inputs <= {"input_ids", "attention_mask", "token_type_ids"}:
             raise ValueError("需要兼容 BERT 的 ONNX 输入。")
 
-    def encode(self, texts):
+    def encode(self, texts, *, previous=None, batches=None, cancelled=None):
         np = self.np
         encoded = self.tokenizer.encode_batch(texts)
         order = sorted(range(len(texts)), key=lambda i: len(encoded[i].ids))
         result = [None] * len(order)
         for start in range(0, len(order), 24):
+            if cancelled and cancelled():
+                raise InterruptedError("预计算已取消")
             batch = order[start:start + 24]
             ids = np.zeros((len(batch), len(encoded[batch[-1]].ids)), dtype=np.int64)
             mask = np.zeros_like(ids)
@@ -50,6 +61,15 @@ class LocalEncoder:
                 ids[row, :len(tokens)] = tokens
                 mask[row, :len(tokens)] = encoded[i].attention_mask
             data = {"input_ids": ids, "attention_mask": mask}
+            if batches is not None:
+                # Dynamic quantization depends on batch mates. The tokenizer may
+                # also pad to a length set by a different batch of this corpus.
+                key = ids.shape, hashlib.sha256(ids).digest(), hashlib.sha256(mask).digest()
+                batches[key] = batch
+                if previous is not None and key in previous.batches:
+                    for i, old in zip(batch, previous.batches[key], strict=True):
+                        result[i] = previous.matrix[old]
+                    continue
             if "token_type_ids" in self.inputs:
                 data["token_type_ids"] = np.zeros_like(ids)
             states = self.session.run(None, data)[0]
@@ -61,6 +81,11 @@ class LocalEncoder:
             for i, vector in zip(batch, vectors):
                 result[i] = vector
         return np.asarray(result)
+
+    def prepare(self, texts, previous=None, *, cancelled=None):
+        batches = {}
+        matrix = self.encode(texts, previous=previous, batches=batches, cancelled=cancelled)
+        return EncodedDocuments(matrix, batches)
 
     def __call__(self, query, texts):
         return (self.encode(texts) @ self.encode([query])[0]).tolist()
@@ -126,11 +151,22 @@ class CorpusEncoder:
             return dict(reused_vectors=self.hits, encoded_vectors=self.misses, resident_bytes=self.size)
 
 
+_model_lock = Lock()
+
+
 @lru_cache(maxsize=1)
-def _load(directory):
+def _load(directory, revision):
     return LocalEncoder(directory)
 
 
 def configured_encoder():
     directory = os.environ.get("EVOMIND_EMBEDDING_DIR", "").strip()
-    return _load(str(Path(directory).resolve())) if directory else None
+    if not directory:
+        return None
+    root = Path(directory).resolve()
+    try:
+        files = [(root / name).stat() for name in ("tokenizer.json", "model.onnx")]
+    except OSError as exc:
+        raise ValueError("本地语义模型目录需要 tokenizer.json 和 model.onnx。") from exc
+    with _model_lock:
+        return _load(str(root), tuple((s.st_size, s.st_mtime_ns, s.st_ino) for s in files))

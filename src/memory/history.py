@@ -93,6 +93,7 @@ def change_access(store, session, action, source=None):
             if not row:
                 raise ValueError("该会话中找不到指定回合。")
             block_matches(store.db, None, [], [(session,row[0])])
+            store.indexes.clear()
             store.db.execute("UPDATE memory_policy SET dirty=1,profile='[]' WHERE enabled=1")
             return
         if action not in ("grant", "revoke"):
@@ -121,7 +122,7 @@ def authorized_messages(db, session, *, origin=None, since=None, until=None):
     return " AND ".join(where), args
 
 
-def ranked_messages(query, rows, encoder, limit=10):
+def ranked_messages(query, rows, encoder, limit=10, *, index=None, scope=None):
     """Score overlapping passages, then keep the best excerpt per source and role."""
     spans = []
     for row in rows:
@@ -135,7 +136,7 @@ def ranked_messages(query, rows, encoder, limit=10):
     docs = ((i, "", span[2]) for i, span in enumerate(spans))
     if hasattr(encoder, "for_sessions"):
         encoder = encoder.for_sessions([row["session"] for row, _, _ in spans])
-    order = rank_text(query, docs, encoder=encoder, limit=limit * 3)
+    order = rank_text(query, docs, encoder=encoder, limit=limit * 3, index=index, scope=scope)
     seen, items = set(), []
     for i in order:
         row, start, excerpt = spans[i]
@@ -243,7 +244,8 @@ class HistoryReader:
             if encoder is not None:
                 rows = db.execute(f"""SELECT * FROM history_messages WHERE {filters}
                     ORDER BY time DESC,source DESC,role DESC""", args)
-                return ranked_messages(query, rows, encoder), {"retriever": "hybrid"}
+                return ranked_messages(query, rows, encoder, index=self.store.indexes.history,
+                                       scope=self.session), {"retriever": "hybrid"}
             score = "+".join("(instr(lower(text),?)>0)" for _ in words)
             sql = f"""SELECT source,session,turn_id,role,time,text FROM (
                 SELECT *,{score} AS score FROM history_messages WHERE {filters})

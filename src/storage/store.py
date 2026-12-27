@@ -8,6 +8,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
+from evomind.core.retrieval import SearchIndexes
 from evomind.core.runtime import RunResult
 from evomind.memory.notes import SOURCE_AVAILABLE, head, initialize as initialize_notes, preference_deadline, scope_for
 from .values import MEMORY_TYPES, cutoff, normalized, utc_now
@@ -22,7 +23,7 @@ TURN_MEMORY_IDS = """SELECT json_extract(value,'$.id') AS id FROM json_each(e.tr
 
 
 @contextmanager
-def open_store(path: Path, *, clock: Callable[[], datetime] = utc_now):
+def open_store(path: Path, *, clock: Callable[[], datetime] = utc_now, indexes=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=10)
     try:
@@ -201,15 +202,16 @@ def open_store(path: Path, *, clock: Callable[[], datetime] = utc_now):
                 version INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
                 rating TEXT NOT NULL CHECK(rating IN ('helpful','review','clear')), time TEXT NOT NULL,
                 PRIMARY KEY(source,version))""")
-        yield Store(db, clock)
+        yield Store(db, clock, indexes=indexes)
     finally:
         db.close()
 
 
 class Store:
-    def __init__(self, db: sqlite3.Connection, clock: Callable[[], datetime] = utc_now):
+    def __init__(self, db: sqlite3.Connection, clock: Callable[[], datetime] = utc_now, *, indexes=None):
         self.db = db
         self.clock = clock
+        self.indexes = indexes if indexes is not None else SearchIndexes()
 
     def _timestamp(self) -> str:
         now = self.clock()
@@ -264,6 +266,8 @@ class Store:
         return version
 
     def access_event(self, action, session=None, turn_id=None, detail=None):
+        if action in ("off", "strategy", "forget", "revoke", "block", "project", "memory_state"):
+            self.indexes.clear()
         self.db.execute("INSERT INTO memory_access_log(time,action,session,turn_id,detail) VALUES (?,?,?,?,?)",
                         (self._timestamp(), action, session, turn_id, detail))
 

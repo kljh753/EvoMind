@@ -1,6 +1,7 @@
 """本机单用户聊天界面。HTTP 只负责展示与输入，回合与本地操作调用各自的执行入口。"""
 
 import json
+import logging
 import re
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,7 @@ from evomind.skills.library import requests_skill
 from evomind.skills.optimizer import decision
 from evomind.llm.deepseek_transport import MODEL
 from evomind.core.chat import run_turn
+from evomind.core.retrieval import SearchIndexes
 from evomind.context.checkpoint import checkpoint_options, load_checkpoint, save_checkpoint, unresolved_calls
 from evomind.context.epochs import load_projection
 from evomind.llm.deepseek_client import DeepSeekClient, budget_status, budget_summary
@@ -26,7 +28,7 @@ from evomind.memory.center import (
     change_memory, initialize_memory, memory_mode, memory_rows, memory_timeline, overview, search_hits,
     set_mode, version_history, version_record,
 )
-from evomind.memory.policy import consolidate, policy_state
+from evomind.memory.policy import consolidate, policy_state, precompute
 from evomind.memory.citations import available_versions, visible_memories, rate_memory, usage_by_version
 from evomind.core.models import ModelProtocolError
 from evomind.memory.review import describe, reviews, review_instruction
@@ -116,7 +118,8 @@ def serve(args, complete=None):
     mode = "DeepSeek" if args.deepseek else ("离线回放" if complete else "本地模式")
     default_memory = "auto" if args.auto_memory else ("review" if args.memory_candidates else "off")
 
-    with open_store(args.db) as initial:
+    indexes = SearchIndexes()
+    with open_store(args.db, indexes=indexes) as initial:
         if memory_mode(initial, None) is None and args.profile in ('general','research'):
             set_mode(initial, default_memory, 'combined')
         else:
@@ -222,7 +225,7 @@ def serve(args, complete=None):
                     if query.get("stream") == ["1"]:
                         return self.serve_generation(session, str(UUID(turn_id)))
                     return self.respond(200,generations.progress(session,turn_id))
-                with open_store(args.db) as store:
+                with open_store(args.db, indexes=indexes) as store:
                     if url.path.startswith("/media/file/"):
                         try:
                             item = media.asset(store, url.path.rsplit("/",1)[-1])
@@ -327,7 +330,7 @@ def serve(args, complete=None):
                 session = body.get("session")
                 if not isinstance(session, str) or not session.strip() or len(session) > 150:
                     raise ValueError("会话名称应为 1 到 150 个字符。")
-                with open_store(args.db) as store:
+                with open_store(args.db, indexes=indexes) as store:
                     if self.path == "/api/project":
                         return self.respond(200,manage(store,session,body))
                     if self.path == "/api/session":
@@ -425,13 +428,24 @@ def serve(args, complete=None):
 
     stopped = Event()
     def organize():
-        with open_store(args.db) as background:
+        with open_store(args.db, indexes=indexes) as background:
+            first = True
             while not stopped.wait(1):
                 try:
-                    consolidate(background)
+                    changed = consolidate(background)
                 except sqlite3.OperationalError as exc:
                     if exc.sqlite_errorcode not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                         raise
+                    continue
+                if first or changed:
+                    first = False
+                    try:
+                        precompute(background, stopped)
+                    except InterruptedError:
+                        continue
+                    except Exception as exc:
+                        # Optional work must not kill consolidation or log private text.
+                        logging.getLogger(__name__).warning("Memory warmup skipped (%s)", type(exc).__name__)
 
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         organizer = Thread(target=organize, name="evomind-memory", daemon=True)

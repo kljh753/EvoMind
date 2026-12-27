@@ -103,6 +103,7 @@ EvoMind 将文本记忆分为事实、偏好和经验。新库默认关闭自动
 ![记忆系统的写入、检索、演化、证据与存储](docs/images/memory-architecture.png)
 
 - **混合检索。** `combined` 模式下，`memory_search` 用 [Reciprocal Rank Fusion](src/core/retrieval.py) 融合 BM25 和向量相似度。配置[本地语义模型](src/core/semantic.py)后，长期记忆和获准历史都支持句向量检索。先过滤权限再编码，向量不写入数据库。
+- **索引复用。** Web 在启动和记忆整理后预计算最近作用域的无条件记忆，CLI 在首次检索时构建。每次检索都重新核对权限、有效期与版本。候选集不变时复用 BM25 和文档向量，变化时更新统计量并只复用输入完全相同的 ONNX 批次。索引仅驻留在进程内，超出容量仍检索全部候选。用 `python benchmarks/run_retrieval_latency.py --size 1000 --passes 3` 可在临时库测量首次、重复和改写后的查询耗时。
 - **时间与变化。** [时间线索](src/memory/timeline.py)以发言日期解释“昨天”“上个月”等表达。模型可用 [`memory_history`](src/memory/policy.py) 按主题、时间和适用条件查版本。变化原因须能在当前获准读取的用户原文中核对。
 - **证据回溯。** [历史检索](src/memory/history.py)可在单独授权后找回未被提取的原话。`MEMORY.md` 和 `preferences.md` 是从 SQLite 生成的视图。
 - **Memory Inspector。** 在记忆中心筛选条目、展开时间线或查看演化关系图。实线连接长期版本，虚线标出单次例外和到期事件。点击节点可核对当时的值、变化原因及获准原话。[回答引用](src/memory/citations.py)只接受本轮实际提供且仍有效的版本。模型声明引用并不能证明它对回答的因果影响。

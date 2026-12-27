@@ -101,6 +101,29 @@ def terms(text):
     return tokens
 
 
+def precompute(store, stopped=None):
+    """Warm the most recent workspace's unconditional rows outside the organizer transaction."""
+    index = store.indexes.memory
+    state = policy_state(store)
+    if not state["enabled"] or state["strategy"] != "combined":
+        return
+    latest = store.db.execute("""SELECT e.session FROM memory_identity i JOIN events e ON e.id=i.version
+        WHERE i.enabled=1 AND i.condition='' ORDER BY i.version DESC LIMIT 1""").fetchone()
+    if not latest:
+        return
+    rows = store.current(agent_use=True, scope=latest["session"])
+    if not rows:
+        return
+
+    def cancelled():
+        return index is not store.indexes.memory or (stopped is not None and stopped.is_set())
+
+    encoder = configured_encoder()
+    if not cancelled():
+        index.prepare({r["id"]: (r["subject"], r["value"]) for r in rows}, scope=rows[0]["scope"],
+                      encoder=encoder, sparse=encoder is None, cancelled=cancelled)
+
+
 def search_current(store, query, *, exact=False, idf=False, scope=None, method="keyword", vectors=None, encoder=None):
     original = query
     query = normalized(query)
@@ -112,10 +135,13 @@ def search_current(store, query, *, exact=False, idf=False, scope=None, method="
         if matches:
             return matches
     if method != "keyword":
+        index = store.indexes.memory
         allowed = {r["id"]:r for r in store.current(agent_use=True, scope=scope, include_conditions=True)
                    if not r["condition"] or r["condition"] in query}
         docs = ((k,r["subject"],r["value"]) for k,r in allowed.items())
-        return [allowed[k] for k in rank_text(original, docs, method=method, vectors=vectors, encoder=encoder)]
+        group = next(iter(allowed.values()))["scope"] if scope is not None and allowed else None
+        order = rank_text(original, docs, method=method, vectors=vectors, encoder=encoder, index=index, scope=group)
+        return [allowed[k] for k in order]
     documents = [(row, terms(row["subject"]), terms(row["value"]))
                  for row in store.current(agent_use=True, scope=scope, include_conditions=True)
                  if not row["condition"] or row["condition"] in query]
