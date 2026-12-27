@@ -7,6 +7,7 @@ import pytest
 
 from evomind.__main__ import main
 from evomind.core.chat import run_turn
+from evomind.core.models import ModelCancelled
 from evomind.llm.deepseek_client import DeepSeekClient
 from evomind.memory.history import change_access
 from evomind.storage.store import open_store
@@ -60,9 +61,15 @@ def test_read_only_tool_is_visible_before_finish(tmp_path, capsys):
 
     with open_store(path) as writer:
         client = DeepSeekClient(writer, "test", post=post)
+        statements = []
+        writer.db.set_trace_callback(statements.append)
         turn = run_turn(writer, "owner", "read",
                         lambda payload: client.complete(payload, session="owner", turn_id="job"),
                         turn_id="job", task_tools={"read_file": replace(native_read, handler=read, timeout=None)})
+        writer.db.set_trace_callback(None)
+        writes = [q for q in statements if q.startswith(("INSERT INTO turn_events", "COMMIT"))]
+        first = next(i for i, q in enumerate(writes) if "'model_action'" in q)
+        assert "'tool_dispatched'" in writes[first+1] and writes[first+2] == "COMMIT"
         assert turn["status"] == "completed"
         assert run_turn(writer, "owner", "read", pytest.fail, turn_id="job") == turn
         assert writer.db.execute("SELECT COUNT(*) FROM model_requests WHERE status='settled'").fetchone()[0] == 2
@@ -81,6 +88,34 @@ def test_read_only_tool_is_visible_before_finish(tmp_path, capsys):
     assert tool_result["call_id"] == tool_result["received_id"] == exchange["call"]["call_id"]
     assert tool_result["elapsed_ms"] == turn["result"]["trace"][0]["elapsed_ms"]
     assert events[-1]["payload"] == {"run_id": turn["run_id"], "stop_reason": "final_answer"}
+
+
+@pytest.mark.parametrize("stop", ["cancel", "budget", "interrupt"])
+def test_read_action_survives_a_pre_dispatch_stop(tmp_path, stop):
+    path = tmp_path / "stop.db"
+    tools = {"read": ToolSpec("query", pytest.fail, "fixture", permission="local_read", artifact_scope="scope")}
+    def check():
+        assert not writer.db.in_transaction
+        if stop == "interrupt":
+            raise SystemExit(19)
+        if stop == "cancel":
+            raise ModelCancelled("取消")
+    def ask():
+        return run_turn(writer, "owner", "read", lambda _: reply(tool_call("c", "read", query="x")),
+                        turn_id="t", task_tools=tools, check_cancelled=check, max_tool_calls=0)
+
+    with open_store(path) as writer:
+        if stop == "interrupt":
+            with pytest.raises(SystemExit):
+                ask()
+        else:
+            reason = "user_cancelled" if stop == "cancel" else "tool_budget_exhausted"
+            assert ask()["result"]["stop_reason"] == reason
+    with open_store(path) as reopened:
+        events = reopened.turn_events("owner", "t")
+        tail = [] if stop == "interrupt" else ["tool_not_dispatched","turn_finished"]
+        assert kinds(events) == ["user_input","model_request","model_action",*tail]
+        assert events[2]["payload"]["calls"] == [{"provider_call_id":"c","tool":"read"}]
 
 
 def test_interrupted_batch_preserves_action_and_unknown_dispatch(tmp_path):

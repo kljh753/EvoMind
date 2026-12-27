@@ -5,6 +5,7 @@ import re
 from contextlib import nullcontext
 
 from evomind.memory.center import memory_mode
+from evomind.memory.formation import TURN_ONLY
 
 
 RESUME_REQUESTS = {"继续任务", "继续上次任务", "继续做上次项目", "resume task", "resume the previous task"}
@@ -26,18 +27,24 @@ def requests_task_resume(text):
     return text in RESUME_REQUESTS or bool(re.fullmatch(r"(?:继续任务|resume task)\s*#[1-9][0-9]{0,17}", text))
 
 
+def requests_followup(text):
+    return text.strip().rstrip("。！？!?.").casefold() in {"继续", "接着做", "继续执行", "continue", "go on"}
+
+
 def _project(store, session):
     row = store.db.execute("SELECT project FROM project_sessions WHERE session=?", (session,)).fetchone()
     return row["project"] if row else None
 
 
-def _authorized_source(store, session, source):
+def _authorized_source(store, session, source, *, work=False):
     if memory_mode(store, None) not in ("review", "auto"):
         return None
     if not store.db.execute("SELECT 1 FROM history_grants WHERE session=? AND through_id>=?",
                             (session, source)).fetchone():
         return None
-    rows = store.completed_turns(session, 1, source=source)
+    rows = store.completed_turns(session, 1, source=source, task=work)
+    if rows and work and (rows[0]["private_turn"] or TURN_ONLY.match(rows[0]["user_text"].lstrip())):
+        return None
     return rows[0] if rows else None
 
 
@@ -156,6 +163,68 @@ def resume_checkpoint(store, session, text):
     if len(options)>1:
         return {"status":"ambiguous","choices":[(r["id"],r["goal"]) for r in options]}
     return options[0] if options else {"status":"unavailable"}
+
+
+def followup_checkpoint(store, session, last):
+    """A bare continuation can only bind to this session's current work, never a peer by proximity."""
+    if last["task_id"]:
+        return resume_checkpoint(store, session, f"继续任务 #{last['task_id']}")
+    task = load_checkpoint(store, session, include_spans=True)
+    if task["status"] == "available" and task["state"] != "done" and (
+            task["source"] == last["run_id"] or task.get("at", "") > last["answered_at"]):
+        return task
+    return None
+
+
+def _observations(store, session, step, revision):
+    # Use only host status, never assistant claims, command arguments, paths, or tool output text.
+    rows = store.db.execute("""SELECT json_extract(payload,'$.tool') AS tool,
+        json_extract(payload,'$.status') AS status, json_extract(payload,'$.result.exit_code') AS code,
+        json_extract(payload,'$.result.timed_out') AS timed_out
+        FROM turn_events WHERE session=? AND turn_id=? AND kind='tool_result' AND access_revision=?
+        ORDER BY id DESC LIMIT 8""", (session, step["turn_id"], revision))
+    steps = []
+    for tool, status, code, timed_out in rows:
+        if tool not in ("read_file","list_files","search_files","search_content","run_shell",
+                        "edit_file","create_file","run_tests","run_python"):
+            continue
+        if timed_out:
+            status = "timeout"
+        elif tool in ("run_tests", "run_python", "run_shell") and status == "ok":
+            status = f"exit={code}" if type(code) is int else "unknown"
+        steps.append([tool, status])
+    return steps[::-1]
+
+
+def working_state(store, session, last, checkpoint, revision, *, visible):
+    """Derive a compact continuation from an authorized chain. Persist only the source pointers."""
+    if (last["task_id"], last["task_version"]) != (
+            (checkpoint["id"], checkpoint["version"]) if checkpoint else (None, None)):
+        return None
+    if not visible and not _authorized_source(store, session, last["run_id"], work=True):
+        return None
+    step = last
+    if last["work_step"]:
+        step = _authorized_source(store, session, last["work_step"], work=True)
+        if not step:
+            return None
+    steps = _observations(store, session, step, revision)
+    if not steps:
+        return None
+    rows = {step["run_id"]:step, last["run_id"]:last}
+    origin = last["work_origin"] or last["run_id"]
+    state = {"source":step["run_id"], "steps":steps}
+    if not checkpoint and origin != last["run_id"]:
+        source = _authorized_source(store, session, origin, work=True)
+        if not source:
+            return None
+        rows[origin] = source
+        goal = source["user_text"]
+        state.update(origin=origin, user=goal if len(goal)<=200 else goal[:180]+"…〔须回读〕")
+    return dict(origin=origin, step=step["run_id"], sources=list(rows),
+                memory_ids={v for r in rows.values() for v in json.loads(r["memory_ids"])},
+                evidence="上次任务的历史回执，仅作进度参考，须核实现状。\n"+
+                         json.dumps(state, ensure_ascii=False, separators=(",", ":")))
 
 
 def constraints_delivered(checkpoint, messages, readers):

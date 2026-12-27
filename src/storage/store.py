@@ -280,7 +280,8 @@ class Store:
         with self.write_transaction():
             self.db.execute("""INSERT INTO turn_events(session,turn_id,time,kind,payload,access_revision)
                 VALUES (?,?,?,?,?,?)""",
-                (session, turn_id, self._timestamp(), kind, json.dumps(payload, ensure_ascii=False), access_revision))
+                (session, turn_id, self._timestamp(), kind,
+                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")), access_revision))
 
     def turn_events(self, session, turn_id):
         """内部诊断读取。来源限定同一回合，权限变化后隐藏受影响的内容。"""
@@ -434,7 +435,7 @@ class Store:
         return [row[0] for row in self.db.execute("SELECT name FROM sessions ORDER BY name")]
 
     def completed_turns(self, session: str, limit: int, *, at: str | None = None,
-                        source: int | None = None) -> list[dict]:
+                        source: int | None = None, sources=None, task=False) -> list[dict]:
         """返回可供下轮接续的问答，包括保留了正文的截断答复。"""
         effective_at = cutoff(at) if at is not None else self._timestamp()
         params = [session, effective_at, effective_at]
@@ -442,7 +443,17 @@ class Store:
         if source is not None:
             source_filter = "AND u.run_id=?"
             params.append(source)
-        rows = self.db.execute(f"""SELECT u.run_id,u.user_text,u.answer,COALESCE((
+        if sources is not None:
+            source_filter += " AND u.run_id IN (SELECT value FROM json_each(?))"
+            params.append(json.dumps(list(sources)))
+        detail = "" if not task else """
+            u.turn_id, u.answered_at,
+            json_extract(e.trace,'$.context.task_id') AS task_id,
+            json_extract(e.trace,'$.context.task_checkpoint.version') AS task_version,
+            json_extract(e.trace,'$.context.work_origin') AS work_origin,
+            json_extract(e.trace,'$.context.work_step') AS work_step,
+            json_extract(e.trace,'$.context.private_turn') AS private_turn,"""
+        rows = self.db.execute(f"""SELECT u.run_id,u.user_text,u.answer,{detail} COALESCE((
                 SELECT json_group_array(id) FROM ({TURN_MEMORY_IDS}) WHERE id IS NOT NULL),'[]') AS memory_ids
             FROM usable_turns u JOIN events e ON e.id=u.run_id
             JOIN turns t ON t.session=u.session AND t.turn_id=u.turn_id

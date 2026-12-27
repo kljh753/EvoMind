@@ -76,7 +76,8 @@ class ChatAdapter:
                  recover_arguments=False, on_event: Callable[[str, dict], None] | None = None,
                  input_token_limit: int = DEFAULT_INPUT_TOKEN_LIMIT,
                  prepare_payload: Callable[[dict], dict] | None = None,
-                 dialogue_summary_sources: tuple[int | None, ...] = (), projection=None):
+                 dialogue_summary_sources: tuple[int | None, ...] = (), projection=None,
+                 preserve_users=False, outputs=None, work_evidence=""):
         self.complete = complete
         self.memory_evidence = memory_evidence
         self.session_evidence = session_evidence
@@ -97,6 +98,10 @@ class ChatAdapter:
         self.prepare_payload = prepare_payload
         self.dialogue_summary_sources = dialogue_summary_sources
         self.projection = projection
+        self.preserve_users = preserve_users
+        self.outputs = outputs
+        self.work_evidence = work_evidence
+        self.delivered = 0
         self.budget_checks = []
         self.inspection_messages = []
 
@@ -111,6 +116,7 @@ class ChatAdapter:
     def __call__(self, task: str, history: tuple[Exchange, ...]) -> ChatToolRequest | FinalAnswer:
         if self.pending:
             return self.pending.pop(0)
+        self.inspection_messages = []
         messages: list[dict[str, Any]] = []
         instructions = [self.system_prompt] if self.system_prompt else []
         if self.memory_enabled:
@@ -127,6 +133,8 @@ class ChatAdapter:
                              "session、source_turn、id 仅用于追溯记忆出处，均不是项目或论文编号。\n" + self.memory_evidence})
         if self.task_evidence:
             messages.append({"role": "user", "content": self.task_evidence})
+        if self.work_evidence:
+            messages.append({"role": "user", "content": self.work_evidence})
         dialogue_start = len(messages)
         messages.extend(self.dialogue)
         messages.append({"role": "user", "content": task})
@@ -145,10 +153,11 @@ class ChatAdapter:
                 calls = []
                 messages.append({"role": "assistant", "content": request.assistant_content, "tool_calls": calls})
             calls.append(function_call)
+            preview = self.outputs.previews.get(exchange.call.call_id) if self.outputs else None
             messages.append({
                 "role": "tool",
                 "tool_call_id": request.provider_call_id,
-                "content": json.dumps(exchange.reply.result, ensure_ascii=False),
+                "content": preview or json.dumps(exchange.reply.result, ensure_ascii=False, separators=(",", ":")),
             })
 
         tools = [spec.declaration(name, legacy=self.legacy_tools)
@@ -159,17 +168,48 @@ class ChatAdapter:
         if self.prepare_payload:
             payload = self.prepare_payload(payload)
         fit = self.projection.fit if self.projection else fit_dialogue
-        payload, budget = fit(payload, start=dialogue_start, pairs=len(self.dialogue) // 2,
-                                       limit=self.input_token_limit, summary_sources=self.dialogue_summary_sources)
+        def fitted():
+            return fit(payload, start=dialogue_start, pairs=len(self.dialogue) // 2,
+                       limit=self.input_token_limit, summary_sources=self.dialogue_summary_sources,
+                       preserve_users=self.preserve_users)
+
+        outgoing, budget = fitted()
+        if self.outputs and self.delivered:
+            excess = self.outputs.pressure(budget, self.budget_checks[0]["estimated_input_tokens"],
+                                           len(history), self.dispatch_limit)
+            if excess:
+                previous = len(self.outputs.previews)
+                self.outputs.fold(payload["messages"], history, self.delivered, self.registry, excess)
+                if len(self.outputs.previews) > previous:
+                    outgoing, budget = fitted()
+        if self.work_evidence:
+            if budget["status"] == "blocked" or budget.get("omitted_answers") or budget["dropped_history_pairs"]:
+                # Optional progress must not displace the user's recent exchanges.
+                dialogue_start -= 1
+                payload = {**payload, "messages":payload["messages"][:dialogue_start] +
+                           payload["messages"][dialogue_start + 1:]}
+                messages = messages[:dialogue_start] + messages[dialogue_start + 1:]
+                outgoing, budget = fitted()
+            else:
+                budget["working_state"] = True
+        if self.outputs and self.outputs.previews:
+            budget["folded_tool_results"] = len(self.outputs.previews)
+        payload = outgoing
         self.budget_checks.append(budget)
         if budget["status"] == "blocked":
             raise ContextBudgetError(budget["estimated_input_tokens"], self.input_token_limit)
-        dialogue_cut = dialogue_start + 2 * budget["dropped_history_pairs"]
-        prefix = messages[:dialogue_start]
-        if "summary_sources" in budget:
-            prefix.append(payload["messages"][dialogue_start])
-        self.inspection_messages = prefix + messages[dialogue_cut:]
+        start = dialogue_start + int("summary_sources" in budget)
+        end = start + 2 * budget["retained_history_pairs"]
+        self.inspection_dialogue = tuple(payload["messages"][start:end])
+        # Use unexpanded media for inspection, but show the actual fitted history and tool views.
+        tail = messages[dialogue_start + len(self.dialogue):]
+        if budget.get("folded_tool_results"):
+            for item, exchange in zip((m for m in tail if m["role"] == "tool"), history):
+                if exchange.call.call_id in self.outputs.previews:
+                    item["content"] = self.outputs.previews[exchange.call.call_id]
+        self.inspection_messages = payload["messages"][:end] + tail
         response = self.complete(payload)
+        self.delivered = len(history)
         if SIGNAL_INSTRUCTION in self.system_prompt and isinstance(response, dict):
             choices = response.get("choices")
             choice = choices[0] if isinstance(choices, list) and choices else None

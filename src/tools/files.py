@@ -128,11 +128,15 @@ class LocalFiles:
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not self.text_allowed(source):
             raise ToolFailure("file_denied", "仅可读取受支持的普通文本文件。")
         with source.open("rb") as handle:
-            if not os.path.samestat(info, os.fstat(handle.fileno())) or self.locate(path) != source:
+            opened = os.fstat(handle.fileno())
+            if not os.path.samestat(info, opened) or self.locate(path) != source:
                 raise ToolFailure("path_denied", "文件在打开期间发生变化。")
-            raw = handle.read(512 * 1024 + 1)
-        if len(raw)>512 * 1024:
-            raise ToolFailure("file_too_large", "文件超过 512 KiB，请提供较小的文本文件。")
+            if opened.st_size > 512 * 1024:
+                raise ToolFailure("file_too_large", "文件超过 512 KiB，请提供较小的文本文件。")
+            # One extra byte detects growth without reserving 512 KiB for every small read.
+            raw = handle.read(opened.st_size + 1)
+        if len(raw) != opened.st_size:
+            raise ToolFailure("path_denied", "文件在读取期间发生变化。")
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError as exc:

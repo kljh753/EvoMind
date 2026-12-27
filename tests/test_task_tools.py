@@ -65,6 +65,32 @@ def test_files_scope_and_secret_masking(tmp_path):
     assert execute_tool("read_file",{"path":"alias.py"},registry=tools)["error"]=="path_denied"
 
 
+def test_text_reads_preserve_the_size_limit_and_reject_concurrent_growth(tmp_path, monkeypatch):
+    files = LocalFiles(tmp_path)
+    path = tmp_path / "sample.txt"
+    for size in (0, 512 * 1024):
+        path.write_bytes(b"x" * size)
+        assert files.raw_text(path.name)[0] == "x" * size
+    path.write_bytes(b"x" * (512 * 1024 + 1))
+    with pytest.raises(ToolFailure) as too_large:
+        files.raw_text(path.name)
+    assert too_large.value.code == "file_too_large"
+
+    path.write_bytes(b"hello")
+    locate = files.locate
+    calls = []
+    def grow(relative):
+        calls.append(relative)
+        if len(calls) == 2:
+            with path.open("ab") as stream:
+                stream.write(b"!")
+        return locate(relative)
+    monkeypatch.setattr(files, "locate", grow)
+    with pytest.raises(ToolFailure) as changed:
+        files.raw_text(path.name)
+    assert changed.value.code == "path_denied"
+
+
 def test_trace_redacts_invalid_nested_arguments_and_credentials():
     arguments={"query":{"secret":"nested-secret"},"authorization":"hidden", "path":"main.py"}
     assert redact_arguments(arguments)=={

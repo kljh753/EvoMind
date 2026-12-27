@@ -63,7 +63,7 @@ def project(store, session, turn_id, call_id, grant, revision, result):
         summary["file_sha256"] = result["sha256"]
     return {**summary, "artifact":identifier, "sha256":digest, "bytes":len(raw),
             "evidence":{"kind":"artifact", "id":identifier, "sha256":digest},
-            "preview":raw.decode("utf8")[:360], "message":"完整 JSON 可用 read_artifact 按字符偏移回读。"}
+            "preview":raw.decode("utf8")[:360], "message":"用 read_artifact 分页读完整 JSON。"}
 
 
 def read(store, session, ref, grant, *, current_turn=None):
@@ -105,14 +105,83 @@ def read(store, session, ref, grant, *, current_turn=None):
                 source=row["run_id"], text=text[start:end], start=start, next=end if end<len(text) else None)
 
 
-def reader(store, session, turn_id, grant, *, allow_history):
+class TurnOutputs:
+    """Project already delivered reads. The Runtime owns the original receipts until the turn ends."""
+
+    def __init__(self, grant, revision):
+        self.grant = grant
+        self.revision = revision
+        self.results = {}
+        self.previews = {}
+
+    def pressure(self, budget, first, calls, maximum):
+        """After several reads, reserve headroom only if the observed growth would overflow."""
+        size = budget["estimated_input_tokens"]
+        limit = budget["input_token_limit"]
+        if size > limit:
+            return size - limit
+        if calls < 3 or calls >= maximum or size <= limit // 2:
+            return 0
+        if self.previews or (size - first) * maximum > (limit - first) * calls:
+            return size - limit // 2
+        return 0
+
+    def fold(self, messages, history, delivered, registry, excess):
+        """Only the prompt changes. Keep every call ID and the complete newest batch."""
+        tools = (m for m in messages if m["role"] == "tool")
+        for message, exchange in zip(tools, history[:delivered]):
+            call, result = exchange.call, exchange.reply.result
+            spec = registry.get(call.request.name)
+            if (not spec or spec.permission != "local_read" or spec.artifact_scope != self.grant
+                    or call.call_id in self.previews or result.get("error") or "artifact" in result
+                    or message["tool_call_id"] != call.request.provider_call_id):
+                continue
+            original = message["content"]
+            if not isinstance(original, str) or len(original) < 512:
+                continue
+            ref = {k: result[k] for k in ("path", "start_line", "end_line", "next_line", "sha256",
+                                          "exit_code", "timed_out", "status")
+                   if k in result}
+            text = result.get("text")
+            if not isinstance(text, str):
+                text = original
+            identifier = "turn-" + uuid4().hex
+            ref.update(artifact=identifier, preview=text if len(text)<=256 else text[:128] + "…" + text[-128:],
+                       message="已读结果节选。本轮可用 read_artifact 回读，未见部分勿推测。")
+            preview = json.dumps(ref, ensure_ascii=False, separators=(",", ":"))
+            saved = (len(json.dumps(original, ensure_ascii=False).encode()) -
+                     len(json.dumps(preview, ensure_ascii=False).encode()))
+            if saved <= 0:
+                continue
+            self.results[identifier] = result
+            self.previews[call.call_id] = preview
+            message["content"] = preview
+            excess -= saved
+            if excess <= 0:
+                break
+
+    def page(self, store, session, identifier, start):
+        if self.revision != store.access_revision():
+            return None
+        text = json.dumps(self.results[identifier], ensure_ascii=False, separators=(",", ":"))
+        if start >= len(text):
+            return None
+        end = start + PAGE_CHARS
+        return dict(kind="turn_output", id=identifier, session=session, source=None,
+                    start=start, next=end if end<len(text) else None, text=text[start:end])
+
+
+def reader(store, session, turn_id, grant, *, allow_history, outputs=None):
     def fetch(artifact, start="0"):
         if not re.fullmatch("[0-9]{1,6}", start):
             return {"error":"invalid_offset"}
         ref = {"id":artifact, "start":int(start)}
-        page = read(store, session, ref, grant, current_turn=turn_id)
+        if outputs and outputs.grant == grant and artifact in outputs.results:
+            page = outputs.page(store, session, artifact, ref["start"])
+        else:
+            page = read(store, session, ref, grant, current_turn=turn_id)
         if not page or (page["source"] is not None and not allow_history):
             return {"error":"artifact_unavailable"}
         return page
-    return ToolSpec("artifact", fetch, "回读本轮或获准历史的大型工具输出。artifact 使用回执编号，start 为字符偏移，默认 0。",
+    return ToolSpec("artifact", fetch, "按回执编号读本轮或获准历史输出。start 为字符偏移，默认 0。",
                     optional=("start",), permission="artifact_read", replay_safe=True)

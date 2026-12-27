@@ -147,6 +147,9 @@ class SessionContext:
     dialogue: tuple[dict, ...] = ()
     dialogue_memory_ids: tuple[tuple[int, ...], ...] = ()
     dialogue_summary_sources: tuple[int | None, ...] = ()
+    omitted_pairs: int = 0
+    excerpted_pairs: int = 0
+    work_turn: dict | None = None
 
     @property
     def size(self) -> int:
@@ -154,10 +157,52 @@ class SessionContext:
                 sum(len(m["content"].encode("utf-8")) for m in self.dialogue))
 
 
+_GAP = "…〔中段省略〕…"
+_GAP_BYTES = len(_GAP.encode())
+
+
+def _excerpt(text, limit):
+    raw = text.encode()
+    if len(raw) <= limit:
+        return text
+    side = (limit - _GAP_BYTES) // 2
+    if side <= 0:
+        return _GAP
+    return raw[:side].decode("utf8", "ignore") + _GAP + raw[-side:].decode("utf8", "ignore")
+
+
+def _dialogue(turns, capacity, excerpts):
+    """Reserve recent user messages before spending the rest on assistant detail."""
+    selected = []
+    free = capacity
+    for turn in turns:
+        question, answer = turn["user_text"], turn["answer"]
+        q, a = len(question.encode()), len(answer.encode())
+        # Keep a contiguous suffix. Skipping a large correction can revive an obsolete instruction.
+        minimum = min(a, 64) if excerpts else a
+        if q + minimum > free:
+            if not selected and excerpts and free >= 256:
+                cap = min(q, max(free // 2, free - a))
+                question = _excerpt(question, cap)
+                yield turn, question, _excerpt(answer, free - len(question.encode()))
+            break
+        free -= q + minimum
+        selected.append((turn, minimum, a))
+    for index, (turn, minimum, size) in enumerate(selected):
+        allowance = min(size, minimum + free)
+        free -= allowance - minimum
+        answer = turn["answer"]
+        if index and allowance < size:
+            # Older replies that cannot fit only need a head/tail cue. Leave room for later tools.
+            allowance = min(allowance, 256)
+        yield turn, turn["user_text"], answer if allowance == size else _excerpt(answer, allowance)
+
+
 def session_context(store: Store, session: str, query: str, *, window: int = 4,
                     budget: int = 1024, at: str | None = None,
                     conversation: bool = False, history_bytes: int | None = None, recall_memory: bool = True,
-                    keep_latest_excerpt: bool = False, history_summary: bool = False) -> SessionContext:
+                    keep_latest_excerpt: bool = False, history_summary: bool = False,
+                    continuation_id: str | None = None) -> SessionContext:
     """共享同一个 SQLite 读取快照；先选记忆，再保留本会话能完整放下的近期事件。"""
     nested = store.db.in_transaction
     with (nullcontext() if nested else store.db):
@@ -168,6 +213,8 @@ def session_context(store: Store, session: str, query: str, *, window: int = 4,
         history = store.history(session, window, at=at, exclude_turns=conversation)
         remaining = budget - memory.size
         pairs = []
+        available = excerpted = 0
+        work_turn = None
         dialogue_memory_ids = []
         summary_sources = []
         if history_bytes is not None and history_bytes < 0:
@@ -176,29 +223,18 @@ def session_context(store: Store, session: str, query: str, *, window: int = 4,
         if conversation:
             grant = (store.db.execute("SELECT through_id FROM history_grants WHERE session=?", (session,)).fetchone()
                      if history_summary else None)
-            for turn in store.completed_turns(session, window, at=at):
-                question, answer = turn["user_text"], turn["answer"]
-                if TURN_ONLY.match(question.lstrip()):
-                    continue
-                cost = len(question.encode("utf-8")) + len(answer.encode("utf-8"))
-                if cost > dialogue_remaining:
-                    if not keep_latest_excerpt or pairs or dialogue_remaining < 256:
-                        continue
-                    marker = "…〔中段省略〕…"
-                    def excerpt(text, limit):
-                        data = text.encode("utf-8")
-                        if len(data) <= limit:
-                            return text
-                        side = (limit - len(marker.encode("utf-8"))) // 2
-                        return data[:side].decode("utf-8","ignore") + marker + data[-side:].decode("utf-8","ignore")
-                    # Preserve both roles and the end of the latest exchange within the same byte cap.
-                    qbytes = len(question.encode("utf-8"))
-                    abytes = len(answer.encode("utf-8"))
-                    qcap = min(qbytes, max(dialogue_remaining//2, dialogue_remaining-abytes))
-                    question = excerpt(question,qcap)
-                    answer = excerpt(answer,dialogue_remaining-len(question.encode("utf-8")))
-                    cost = len(question.encode("utf-8")) + len(answer.encode("utf-8"))
-                dialogue_remaining -= cost
+            turns = [t for t in store.completed_turns(session, window, at=at, task=bool(continuation_id))
+                     if not TURN_ONLY.match(t["user_text"].lstrip())]
+            if continuation_id and turns and not turns[0]["private_turn"]:
+                # Don't jump over a failed, excluded or pending turn to an older task.
+                last = store.db.execute("""SELECT run_id FROM turns WHERE session=? AND turn_id!=?
+                    ORDER BY rowid DESC LIMIT 1""", (session, continuation_id)).fetchone()
+                if last and turns[0]["run_id"] == last[0]:
+                    work_turn = {k:v for k,v in turns[0].items() if k not in ("user_text", "answer")}
+            available = len(turns)
+            for turn, question, answer in _dialogue(turns, dialogue_remaining, keep_latest_excerpt):
+                excerpted += question != turn["user_text"] or answer != turn["answer"]
+                dialogue_remaining -= len(question.encode()) + len(answer.encode())
                 pairs.append(({"role": "user", "content": question}, {"role": "assistant", "content": answer}))
                 dialogue_memory_ids.append(tuple(json.loads(turn["memory_ids"])))
                 if grant:
@@ -223,4 +259,5 @@ def session_context(store: Store, session: str, query: str, *, window: int = 4,
         remaining -= cost
     return SessionContext(memory, tuple(reversed(recent)), "\n".join(reversed(lines)), omitted,
                           tuple(message for pair in reversed(pairs) for message in pair),
-                          tuple(reversed(dialogue_memory_ids)), tuple(reversed(summary_sources)))
+                          tuple(reversed(dialogue_memory_ids)), tuple(reversed(summary_sources)),
+                          available - len(pairs), excerpted, work_turn)
