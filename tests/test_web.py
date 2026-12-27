@@ -48,28 +48,27 @@ def test_memory_center_across_web_restart(tmp_path):
             "role": "assistant", "content": m if isinstance(m, str) else json.dumps(m, ensure_ascii=False)}}]}
             for m in messages]), encoding="utf8")
     def candidate(text, value):
-        return {"candidates": [dict(type="plan", topic="长期目标", value=value, quote=text)]}
+        return {"candidates": [dict(type="fact", topic="长期目标", value=value, quote=text, decision="ADD")]}
     def center(url, session="a", **query):
         with urlopen(url + "/api/memory?" + urlencode(dict(session=session, **query))) as response:
             return json.load(response)
     def say(url, text, session="a"):
         return post(url, "/api/turn", dict(session=session, text=text, turn_id=str(uuid4())))
-    def settings(url, mode):
-        post(url, "/api/memory/settings", dict(session="a", mode=mode, strategy="baseline"))
     goal = "我的长期目标是制作陶器"
     correction = "我改变了目标，接下来一年想学习木雕"
-    replies("好", candidate(goal, "制作陶器"), "好", {"candidates": []}, "好", candidate(correction, "学习木雕"))
+    replies("好\n@wm:Y", candidate(goal, "制作陶器"), "好\n@wm:N", "好\n@wm:M", candidate(correction, "学习木雕"))
     with web(base, "--replay", str(replay)) as url:
         assert "确认记忆" in urlopen(url + "/memory").read().decode()
-        assert center(url)["mode"] == "off"
+        assert center(url)["mode"] == "auto" and center(url)["policy"]["strategy"] == "combined"
+        with pytest.raises(HTTPError) as removed:
+            post(url, "/api/memory/settings", dict(session="a", mode="off"))
+        assert removed.value.code == 404
         assert "recent" not in center(url)
-        settings(url, "auto")
         say(url, goal)
         first = center(url)["memories"][0]
         assert first["value"] == "制作陶器" and not center(url)["pending"]
         say(url, "我今天临时想听爵士乐")
         assert center(url)["memories"] == [first] and not center(url)["pending"]
-        settings(url, "review")
         say(url, correction)
         pending, = center(url)["pending"]
         assert pending["previous"] == first["value"] and pending["quote"] == correction
@@ -83,17 +82,16 @@ def test_memory_center_across_web_restart(tmp_path):
         assert center(url, "b", version=latest["id"])["quote"] is None
         assert [r["quote"] for r in history] == [correction, goal]
         assert all(r["quote"] is None for r in center(url, "b", topic="长期目标"))
-    replies("可以从木雕基础开始", {"candidates": []}, "本次没有读取记忆")
+    replies("可以从木雕基础开始\n@wm:N", "本次没有读取记忆")
     with web(base, "--replay", str(replay)) as url:
-        assert center(url)["mode"] == "review"
+        assert center(url)["mode"] == "auto"
         say(url, "按我的目标给点建议", "b")
         question, receipt = state(url, "b")["items"]
         assert question["cursor"] == receipt["cursor"]
         assert receipt["context"]["inspector"]["dialogue"] == []
         assert [m["id"] for m in receipt["context"]["memory_sources"]] == [latest["id"]]
-        assert receipt["extraction"] == "complete" and receipt["candidates"] == 0
-        settings(url, "off")
-        say(url, "我的长期目标是什么", "c")
+        assert receipt["extraction"] is None and receipt["text"] == "可以从木雕基础开始"
+        post(url, "/api/turn", dict(session="c", text="我的长期目标是什么", turn_id=str(uuid4()), session_only=True))
         receipt = state(url, "c")["items"][-1]
         assert receipt["extraction"] is None and receipt["context"]["memory_sources"] == []
         edit = dict(session="b", action="correct", topic="长期目标", version=latest["id"], value="学习版画")
@@ -132,7 +130,7 @@ def test_personal_chat_web_journey_without_network_model(tmp_path):
             with open_store(path) as store:
                 result = store.turn("reading", key)["result"]
                 assert result["stop_reason"] == "final_answer"
-                assert result["context"]["tools"] == []
+                assert set(result["context"]["tools"]) == {"memory_search", "memory_profile", "memory_history", "memory_quote"}
                 replies = [step["reply"]["result"] for step in result["history"]]
                 if question in topics:
                     assert replies == []
@@ -154,12 +152,12 @@ def test_web_memory_organizer_and_model_tools(tmp_path):
                                                        "arguments": '{"scope":"recent"}'}}]}}]}
     replay.write_text(json.dumps([final, retrieve, final]), encoding="utf8")
     with web(base, "--replay", str(replay)) as url:
-        post(url, "/api/memory/settings", dict(session="b", mode="review", strategy="adaptive"))
         for question in ["什么是珐琅？", "根据已有方向推荐练习。"]:
             post(url, "/api/turn", dict(session="b", turn_id=str(uuid4()), text=question))
         replies = [r for r in state(url, "b")["items"] if r["kind"] == "reply"]
-        assert not replies[0]["context"]["memory_sources"] and replies[0]["extraction"] is None
-        assert replies[1]["context"]["memory_sources"] == [{"id": key}] and replies[1]["calls"][0]["tool"] == "memory_profile"
+        assert not replies[0]["calls"] and replies[0]["extraction"] is None
+        assert [ref["id"] for ref in replies[1]["context"]["memory_sources"]] == [key]
+        assert replies[1]["calls"][0]["tool"] == "memory_profile"
         deadline = time.monotonic() + 8
         while True:
             with urlopen(url + "/api/memory") as resp:

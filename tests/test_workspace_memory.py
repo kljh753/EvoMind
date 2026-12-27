@@ -39,21 +39,24 @@ def test_inflight_downgrade(tmp_path, strategy, after):
         assert turn["memory_extraction"]["status"] == ("failed" if after == "off" else "complete")
 
 
-def test_cli_saved_off_wins_and_isolated(tmp_path):
+def test_cli_builtin_with_legacy_off_keeps_old_content_disabled(tmp_path):
     path = tmp_path / "a"
     def ask(path):
         sent = []
         def complete(payload):
             sent.append(payload)
-            return final('{"candidates":[]}' if "response_format" in payload else "ok")
-        assert main(["--db", str(path), "--session", "new", "chat", "--auto-memory", "我的目标"], complete=complete) == 0
+            return final('{"candidates":[]}' if "response_format" in payload else "ok\n@wm:Y")
+        assert main(["--db", str(path), "--session", "new", "chat", "我的目标"], complete=complete) == 0
         return sent
     with open_store(path) as store:
         store.remember("old", "目标", "唯一合成值", "plan")
         set_mode(store, "off", "adaptive")
     sent = ask(path)
-    assert len(sent) == 1 and "唯一合成值" not in str(sent)
-    assert "tools" not in sent[0]
+    assert len(sent) == 2 and "唯一合成值" not in str(sent)
+    assert {t["function"]["name"] for t in sent[0]["tools"]} >= {"memory_search", "memory_quote"}
+    with open_store(path) as store:
+        assert not store.current()
+        assert store.versions("目标")[0]["value"] == "唯一合成值"
     assert len(ask(tmp_path / "b")) == 2
 
 

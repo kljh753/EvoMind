@@ -176,7 +176,10 @@ raise SystemExit(main(['--db', sys.argv[1], '--session', sys.argv[3], 'chat', sy
                                           str(capture), session, query], encoding="utf-8")
         messages = json.loads(capture.read_text(encoding="utf-8"))
         assert messages.pop(0)["role"] == "system"
-        # 未设置授权时只延续本会话短期问答。
+        # 内置记忆提供当前版本的计划。原始历史仍隔离在所属会话内。
+        memory = messages.pop(0)
+        assert memory["role"] == "user" and "图检索" in memory["content"]
+        assert "干扰材料" not in str(memory) and "旧版本" not in str(memory)
         assert "图检索" not in str(messages)
         if session == "reading":
             assert messages[:-1] == [{"role": role, "content": value} for role, value in

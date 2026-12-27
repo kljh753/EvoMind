@@ -34,7 +34,14 @@ def memory_mode(store, default):
     return row["mode"] if row else default
 
 
+def _configure_memory(store, mode, strategy):
+    configure(store, mode, strategy)
+    store.db.execute("""INSERT INTO web_memory_settings VALUES (1,?)
+        ON CONFLICT(id) DO UPDATE SET mode=excluded.mode""", (mode,))
+
+
 def set_mode(store, mode, strategy=None):
+    """用于历史回放、权限变更测试及离线策略对照。"""
     if mode not in ("off", "review", "auto"):
         raise ValueError("请选择有效的记忆模式。")
     with store.write_transaction():
@@ -44,17 +51,24 @@ def set_mode(store, mode, strategy=None):
             store.access_event(mode)
         if strategy != previous:
             store.access_event("strategy", detail=strategy)
-        configure(store, mode, strategy)
-        store.db.execute("""INSERT INTO web_memory_settings VALUES (1,?)
-            ON CONFLICT(id) DO UPDATE SET mode=excluded.mode""", (mode,))
+        _configure_memory(store, mode, strategy)
 
 
-def initialize_memory(store, default):
-    """显式启动参数只为尚无工作区选择的库设定初值。"""
-    if default != "off":
-        with store.write_transaction():
-            if memory_mode(store, None) is None:
-                set_mode(store, default)
+def initialize_memory(store):
+    """Web 和 CLI 共用固定策略。旧库显式关闭过的资料保留本地，需逐项恢复。"""
+    with store.write_transaction():
+        mode = memory_mode(store, None)
+        if mode == "auto" and policy_state(store)["strategy"] == "combined":
+            return
+        if mode == "off":
+            store.db.execute("UPDATE memory_identity SET enabled=0 WHERE enabled=1")
+            store.access_event("memory_state", detail="legacy_off")
+            # 暂停既有授权，既不删除原文，也不把旧授权范围扩展到新回合。
+            from .history import pause_grants
+            pause_grants(store)
+        # 升级读取方式不会撤权。错误地记录 strategy 会使历史工具回执和任务检查点失效。
+        store.access_event("auto", detail="combined")
+        _configure_memory(store, "auto", "combined")
 
 
 def version_history(store, topic, session):

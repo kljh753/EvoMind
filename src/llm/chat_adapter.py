@@ -8,6 +8,7 @@ from typing import Any
 from evomind.context.budget import DEFAULT_INPUT_TOKEN_LIMIT, fit_dialogue
 from evomind.core.models import ContextBudgetError, Exchange, FinalAnswer, ModelOutputLimit, ModelProtocolError, ToolRequest
 from evomind.tools.spec import QueryRegistry
+from evomind.memory.signal import INSTRUCTION as SIGNAL_INSTRUCTION, split_signal
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,7 @@ class ChatAdapter:
         self.task_evidence = task_evidence
         self.dialogue = dialogue
         self.memory_enabled = memory_enabled
+        self.memory_signal = None
         self.registry = {} if registry is None else registry
         self.system_prompt = system_prompt
         self.batch_tools = frozenset(batch_tools)
@@ -168,6 +170,17 @@ class ChatAdapter:
             prefix.append(payload["messages"][dialogue_start])
         self.inspection_messages = prefix + messages[dialogue_cut:]
         response = self.complete(payload)
+        if SIGNAL_INSTRUCTION in self.system_prompt and isinstance(response, dict):
+            choices = response.get("choices")
+            choice = choices[0] if isinstance(choices, list) and choices else None
+            message = choice.get("message") if isinstance(choice, dict) else None
+            if isinstance(message, dict) and isinstance(message.get("content"), str):
+                clean, label = split_signal(message["content"])
+                # 仅完整终答能触发提取。工具前言、截断片段和历史均剥离控制行。
+                if choice.get("finish_reason") == "stop" and not message.get("tool_calls"):
+                    self.memory_signal = label
+                if clean != message["content"]:
+                    response = {**response, "choices": [{**choice, "message": {**message, "content": clean}}]}
         previous_ids = {x.call.request.provider_call_id for x in history}
         if self.batch_tools:
             choices = response.get("choices") if isinstance(response, dict) else None

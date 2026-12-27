@@ -64,7 +64,8 @@ def _apply(store, row, action, decision_turn, replacement=None):
         if deadline is not None and deadline <= store._timestamp():
             status = "obsolete"
             answer = "该阶段性偏好已到期，请重新说明有效期。"
-        elif scope != scope_for(store, row["session"]) or latest.get("id") != row["base_version"]:
+        elif (scope != scope_for(store, row["session"]) or latest.get("id") != row["base_version"]
+              or (latest and not latest["enabled"])):
             status = "obsolete"
             answer = "该主题的版本在候选产生后已改变。请重新说明现在要记住的内容。"
         else:
@@ -98,9 +99,28 @@ def _apply(store, row, action, decision_turn, replacement=None):
     return answer
 
 
-def apply_automatic(store, session, turn_id):
-    """只对授权下的新主题采用完整、可逆向核对的自述。冲突保留待确认。"""
+def apply_automatic(store, session, turn_id, *, semantic=False):
+    """新协议按独立证据处理。旧回放保持原始的单条策略。"""
     rows = reviews(store, session, source_turn=turn_id, pending=True)
+    if semantic:
+        for row in rows:
+            item = row["candidate"]
+            expected = "ADD" if row["base_version"] is None else "UPDATE"
+            if item.get("decision") != expected or item["type"] == "plan":
+                continue
+            if expected == "UPDATE" and (not row["previous_value"] or item.get("transition") not in ("change", "correction")):
+                continue
+            if expected == "ADD" and item.get("transition"):
+                continue
+            # 不让数组顺序决定同一主题的胜者，重叠证据也不能视为独立陈述。
+            def conflicts(other):
+                peer = other["candidate"]
+                return ((row["topic"] == other["topic"] and
+                         normalized(item.get("condition", "")) == normalized(peer.get("condition", "")))
+                        or max(item["start"], peer["start"]) < min(item["end"], peer["end"]))
+            if not any(conflicts(other) for other in rows if other is not row):
+                _apply(store, row, "auto", turn_id)
+        return
     if len(rows) != 1:
         return
     row = rows[0]

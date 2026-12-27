@@ -17,7 +17,7 @@ from .values import MEMORY_TYPES, cutoff, normalized, utc_now
 # 旧后台任务表及其引用保留在迁移历史中，以兼容已有账本。
 SCHEMA_VERSION = 22
 ACCESS_REVISION = """SELECT COALESCE(MAX(seq),0) FROM memory_access_log
-    WHERE action IN ('off','strategy','forget','revoke','block','skill','project','media','memory_change','memory_state')"""
+    WHERE action IN ('off','strategy','forget','revoke','pause','block','skill','project','media','memory_change','memory_state')"""
 TURN_MEMORY_IDS = """SELECT json_extract(value,'$.id') AS id FROM json_each(e.trace,'$.context.memory_sources')
     UNION SELECT value AS id FROM json_each(e.trace,'$.context.inherited_memory_ids')"""
 
@@ -266,7 +266,7 @@ class Store:
         return version
 
     def access_event(self, action, session=None, turn_id=None, detail=None):
-        if action in ("off", "strategy", "forget", "revoke", "block", "project", "memory_state"):
+        if action in ("off", "strategy", "forget", "revoke", "pause", "block", "project", "memory_state"):
             self.indexes.clear()
         self.db.execute("INSERT INTO memory_access_log(time,action,session,turn_id,detail) VALUES (?,?,?,?,?)",
                         (self._timestamp(), action, session, turn_id, detail))
@@ -334,7 +334,8 @@ class Store:
         for item in (*trace["trace"], *trace["history"]):
             request = item["call"]["request"]
             request["arguments"] = redact_arguments(request["arguments"])
-        run_id = self._append(session, "run", row["user_text"], result.text, trace=json.dumps(trace, ensure_ascii=False))
+        run_id = self._append(session, "run", row["user_text"], result.text,
+                              trace=json.dumps(trace, ensure_ascii=False, separators=(",", ":")))
         extraction = json.dumps({"status": "pending", "version": extraction_version}) if extraction_version else None
         self.db.execute("UPDATE turns SET run_id=?, memory_extraction=? WHERE session=? AND turn_id=?",
                         (run_id, extraction, session, turn_id))
@@ -361,13 +362,14 @@ class Store:
             auto_write = auto_write and (row is None or row["mode"] == "auto")
             updated = self.db.execute("""UPDATE turns SET memory_extraction=?
                 WHERE session=? AND turn_id=? AND json_extract(memory_extraction,'$.status')='pending'""",
-                (json.dumps(extraction, ensure_ascii=False), session, turn_id))
+                (json.dumps(extraction, ensure_ascii=False, separators=(",", ":")), session, turn_id))
             if updated.rowcount != 1:
                 raise ValueError("本回合没有待完成的记忆提取")
             self.register_candidates(session, turn_id, extraction, bases=bases)
             if auto_write:
                 from evomind.memory.review import apply_automatic
-                apply_automatic(self, session, turn_id)
+                from evomind.memory.formation import SEMANTIC_VERSION
+                apply_automatic(self, session, turn_id, semantic=extraction["version"] == SEMANTIC_VERSION)
 
     def turn(self, session: str, turn_id: str) -> dict:
         row = self.db.execute("""SELECT t.*, e.trace FROM turns t LEFT JOIN events e ON e.id=t.run_id
@@ -483,7 +485,7 @@ class Store:
     def current(self, at: str | None = None, *, matching_query: str | None = None,
                 subjects: tuple[str, ...] | None = None, recent_background: bool = False,
                 agent_use: bool = False, scope: str | None = None, include_conditions=False,
-                include_expired=False) -> list[dict]:
+                include_expired=False, topic_refs=False) -> list[dict]:
         effective_at = cutoff(at) if at is not None else self._timestamp()
         filters = ["e.time<=?"]
         params = [effective_at]
@@ -511,8 +513,10 @@ class Store:
         if not include_expired:
             validity += " AND COALESCE(json_extract(e.trace,'$.valid_until')>?,1)"
             params.append(effective_at)
+        # 提取前只需已授权的主题引用，复用同一套版本、有效期与来源过滤。
+        columns = "e.id,e.subject,i.condition" if topic_refs else "e.*,i.scope,i.condition,i.enabled"
         return [dict(row) for row in self.db.execute(f"""
-            SELECT e.*,i.scope,i.condition,i.enabled FROM events e JOIN memory_identity i ON i.version=e.id
+            SELECT {columns} FROM events e JOIN memory_identity i ON i.version=e.id
             WHERE e.id IN (SELECT MAX(e.id) FROM events e JOIN memory_identity i ON i.version=e.id
                 WHERE {' AND '.join(filters)} GROUP BY i.scope,e.subject,i.condition)
             AND i.enabled=1 {validity} {order}""", params)]

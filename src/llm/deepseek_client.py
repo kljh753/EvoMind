@@ -4,6 +4,7 @@ import json
 from decimal import Decimal, InvalidOperation
 from time import monotonic
 
+from evomind.memory.signal import INSTRUCTION as SIGNAL_INSTRUCTION, SignalStream
 from .deepseek_transport import MODEL, peak_cost, post_chat
 from evomind.core.models import ModelBudgetError, ModelProtocolError, ModelTransportError
 
@@ -147,7 +148,15 @@ class DeepSeekClient:
                 VALUES (?,?,?,?,'reserved',?)""", (session, turn_id, phase, reserve, logged)).lastrowid
         start = monotonic()
         try:
-            reply = self.post(self.key, body, on_token=on_token) if stream else self.post(self.key, body)
+            if stream:
+                first = (request.get("messages") or [{}])[0]
+                filtered = first.get("role") == "system" and SIGNAL_INSTRUCTION in first.get("content", "")
+                output = SignalStream(on_token) if filtered else on_token
+                reply = self.post(self.key, body, on_token=output)
+                if filtered:
+                    output.finish()
+            else:
+                reply = self.post(self.key, body)
         except ModelProtocolError as exc:
             if self.interactive:
                 raise ModelTransportError(str(exc)) from exc

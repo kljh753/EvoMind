@@ -319,7 +319,7 @@ async function refresh(scrollToEnd=false, finishTurn=pendingPreview) {
   if (!projectHome && (follow || scrollToEnd))followBottom();else updateLatest();
   return saved;
 }
-async function send(text) {
+async function send(text, sessionOnly=false) {
   if (sending || (!text.trim() && !attachments.length) || !session) return;
   sending = true;
   if(draft){
@@ -348,7 +348,7 @@ async function send(text) {
   followBottom();
   const share=!el("media-share").hidden && el("share-media").checked;
   const scope=el("tool-scope").value;
-  if (!retry || retry.text !== text || retry.session_only!==el("session-only").checked || retry.share_media!==share || retry.tool_scope!==scope) retry = {session, text, share_media:share, tool_scope:scope, session_only:el("session-only").checked,turn_id:crypto.randomUUID()};
+  if (!retry || retry.text !== text || retry.session_only!==sessionOnly || retry.share_media!==share || retry.tool_scope!==scope) retry = {session, text, share_media:share, tool_scope:scope, session_only:sessionOnly,turn_id:crypto.randomUUID()};
   // A directory or network grant belongs only to the submitted turn, including on failure.
   el("tool-scope").value="";
   updateScopeLabel();
@@ -414,6 +414,7 @@ async function send(text) {
     if(nearBottom())el("message").focus({preventScroll:true});
   }
 }
+el("session-only").onclick = () => send(el("message").value, true);
 el("composer").onsubmit = e => { e.preventDefault(); send(el("message").value); };
 function updateScopeLabel(){
   const scope=el("tool-scope").value;

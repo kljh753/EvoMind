@@ -17,7 +17,7 @@ def create_usable_turns(db):
         CASE WHEN COALESCE(json_extract(e.trace,'$.context.depends_on_context'),1)=0 THEN 1
              ELSE COALESCE(json_extract(e.trace,'$.context.access_revision'),0) >=
              (SELECT COALESCE(MAX(seq),0) FROM memory_access_log
-              WHERE action IN ('revoke','block','forget','off','strategy')
+              WHERE action IN ('revoke','pause','block','forget','off','strategy')
                  OR (action IN ('memory_change','memory_state') AND CAST(detail AS INTEGER) IN (
                      SELECT json_extract(s.value,'$.id') FROM json_each(e.trace,'$.context.memory_sources') s
                      UNION ALL SELECT value FROM json_each(e.trace,'$.context.inherited_memory_ids')))
@@ -37,13 +37,27 @@ def create_usable_turns(db):
     db.execute(definition)
 
 
-def migrate(db):
-    db.execute("""CREATE INDEX IF NOT EXISTS access_by_source
-        ON memory_access_log(session,turn_id,action,seq)""")
+def _grant_view(db):
     db.execute("""CREATE VIEW IF NOT EXISTS history_grants AS
         SELECT l.session, CAST(l.detail AS INTEGER) AS through_id FROM memory_access_log l
         WHERE l.action='grant' AND l.seq=(SELECT MAX(x.seq) FROM memory_access_log x
-        WHERE x.session=l.session AND x.action IN ('grant','revoke'))""")
+        WHERE x.session=l.session AND x.action IN ('grant','revoke','pause'))""")
+
+
+def pause_grants(store):
+    """仅旧版显式关闭且留有授权的库需要更新视图。暂停可重新授权，不让来源永久失效。"""
+    grants = store.db.execute("SELECT session FROM history_grants").fetchall()
+    if grants:
+        store.db.execute("DROP VIEW history_grants")
+        _grant_view(store.db)
+        for session, in grants:
+            store.access_event("pause", session)
+
+
+def migrate(db):
+    db.execute("""CREATE INDEX IF NOT EXISTS access_by_source
+        ON memory_access_log(session,turn_id,action,seq)""")
+    _grant_view(db)
     create_usable_turns(db)
     db.execute("""CREATE VIEW IF NOT EXISTS history_messages AS
         WITH allowed AS (SELECT t.* FROM usable_turns t JOIN history_grants g

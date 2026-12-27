@@ -59,7 +59,6 @@ def main():
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf8") as process:
             try:
                 url = process.stdout.readline().strip().split()[-1].rstrip("/")
-                post(url,"/api/memory/settings",dict(session="验收",mode="review",strategy="adaptive-exact"))
                 for i, question in enumerate(QUESTIONS):
                     turn = str(uuid4())
                     session = f"新会话{i}"

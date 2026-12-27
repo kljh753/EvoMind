@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from evomind.__main__ import main
 from evomind.core.chat import run_turn
-from evomind.memory.center import change_memory, memory_rows, set_mode
+from evomind.memory.center import change_memory, initialize_memory, memory_rows
 from evomind.storage.store import open_store
 
 
@@ -23,13 +23,13 @@ def seed(path):
     today = datetime.now(UTC).replace(hour=2, minute=0, second=0, microsecond=0)
     now = today - timedelta(days=28)
     with open_store(path, clock=lambda: now) as store:
-        set_mode(store, "auto", "simple")
+        initialize_memory(store)
 
         def turn(key, text, value, decision, **fields):
             item = dict(type="preference", topic=TOPIC, quote=text, value=value, decision=decision, **fields)
 
             def reply(payload):
-                content = json.dumps({"candidates": [item]}, ensure_ascii=False) if "response_format" in payload else "收到。"
+                content = json.dumps({"candidates": [item]}, ensure_ascii=False) if "response_format" in payload else "收到。\n@wm:Y"
                 return {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": content}}]}
 
             run_turn(store, SESSION, text, reply, turn_id=key, workspace=True, window=0)

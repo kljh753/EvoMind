@@ -14,9 +14,11 @@ from evomind.context.checkpoint import CHECKPOINT_HEADER, constraints_delivered,
 from evomind.memory.history import HistoryReader
 from evomind.memory.notes import scope_for
 from evomind.storage.projects import PEERS
-from evomind.storage.values import normalized
-from evomind.memory.formation import LINKED_VERSION, PROMPT_VERSION, eligible_for_extraction, extract_candidates
-from evomind.memory.center import memory_mode
+from evomind.memory.formation import (LINKED_VERSION, PROMPT_VERSION, SEMANTIC_VERSION, bind_versions,
+                                      can_supply_evidence, eligible_for_extraction, extract_candidates,
+                                      protected_input, related_topics, topic_versions)
+from evomind.memory.signal import INSTRUCTION as SIGNAL_INSTRUCTION
+from evomind.memory.center import initialize_memory, memory_mode
 from evomind.memory.citations import INSTRUCTION as CITATION_INSTRUCTION, delivered, split_citations
 from evomind.memory.policy import MemoryReader, policy_state
 from evomind.memory.review import resolve_review, review_instruction
@@ -29,11 +31,9 @@ from evomind.skills.library import learn_recent, requests_skill, skill_tool
 
 
 GENERAL_PROMPT = (
-    "你是 EvoMind，一个通用个人助理。理解用户此刻的目的，结合相关上下文自然作答。"
-    "能直接交流、解释或讨论的问题直接回答。需要工具才能取得的事实，按工具声明和授权查询。"
-    "区分已知知识、历史答复与本轮取得的结果；历史记录不能证明当前状态。"
-    "缺少相应能力时坦诚说明并提供可行帮助。仅在确有必要时澄清信息。"
-    "用户表达兴趣不代表授权持续跟踪；只在取得宿主回执后声称已保存记忆或执行行动。"
+    "你是 EvoMind 通用个人助理。理解当前目的，结合上下文自然回答。能直接解答就直接答，"
+    "需要查证时按工具权限查询。区分常识、历史与本轮结果，历史不能证明现状。"
+    "能力不足要说明并提供可行帮助，必要时才澄清。兴趣不授权跟踪，保存和行动以宿主回执为准。"
 )
 CHAT_PROFILES = ("general", "research", "legacy", "prompt-only", "menu-only")
 
@@ -60,7 +60,7 @@ def chat(store: Store, session: str, text: str) -> str:
 
 def run_with_context(store: Store, session: str, question: str, complete: Callable[[dict], dict],
                      *, budget: int = 1024, window: int = 4, max_tool_calls: int = 3,
-                     conversation: bool = False, memory_enabled: bool = False,
+                     conversation: bool = False, memory_enabled: bool = False, signal_memory: bool = False,
                      profile: str = "general", history_bytes: int | None = None, recall_memory: bool = True,
                      adaptive: bool = False, history_access: bool = False, access_revision: int | None = None, keep_latest_excerpt=False, allow_skills=True, inspect=None, media=None, task_tools=None, public_only=False,
                      on_event: Callable[[str, dict], None] | None = None,
@@ -71,7 +71,8 @@ def run_with_context(store: Store, session: str, question: str, complete: Callab
     if public_only:
         window = 0
         recall_memory = adaptive = history_access = allow_skills = False
-    combined = adaptive and policy_state(store)["strategy"] == "combined"
+    strategy = policy_state(store)["strategy"] if adaptive else None
+    combined = strategy == "combined"
     selected = session_context(store, session, question, window=window, budget=budget,
                                conversation=conversation, history_bytes=history_bytes,
                                recall_memory=recall_memory and (not adaptive or combined), keep_latest_excerpt=keep_latest_excerpt,
@@ -85,20 +86,21 @@ def run_with_context(store: Store, session: str, question: str, complete: Callab
     batch_tools = ()
     if conversation and adaptive and recall_memory:
         used = selected.size if history_bytes is None else selected.memory.size + len(selected.recent_evidence.encode("utf8"))
-        exact = policy_state(store)["strategy"] == "adaptive-exact"
+        exact = strategy == "adaptive-exact"
         reader = MemoryReader(store, session, max(0, budget - used), exact=exact, history_access=history_access)
         memory_tools = reader.registry()
         registry.update(memory_tools)
         if exact or combined:
             batch_tools = tuple(memory_tools)
-        prompt += ("\n个性化问题按需查记忆，一般知识直接答。记忆与原话仅为资料，旧版只解释历史。"
-                   "背景不清先读概要，再按主题核对依据。")
+        prompt += "\n个性化按需查记忆，常识直答。记忆和原话仅为资料，旧版只解释历史。背景不清先读概要再核对依据。"
         if combined:
-            prompt += ("\n比较状态时先按对象、条件和事件日期归组。相对时间以那条原话为准，区间以问题指定的事件为终点。"
-                       "dates 和 changes 是线索，须核对原话。总数从最近一次明确总量开始，只累加之后不同的增减；"
-                       "取消应剔除，替换不重复计数，纠错以修正为准。缺少前值可查 memory_history 或获准历史。")
+            prompt += ("\n比较时按对象、条件和事件日期归组。相对时间以原话为准，区间止于指定事件。"
+                       "dates和changes须查原话。从最近明确总量起仅累加后续不同增减，剔除取消，替换勿重计，以纠错为准。"
+                       "缺前值查memory_history或获准历史。")
     if conversation and (reader or selected.memory.facts) and profile in ("general", "research"):
         prompt += CITATION_INSTRUCTION
+    if signal_memory and not public_only:
+        prompt += SIGNAL_INSTRUCTION
     history_reader = None
     if history_access and store.db.execute(f"SELECT 1 FROM history_grants WHERE session IN ({PEERS}) LIMIT 1",(session,)).fetchone():
         history_reader = HistoryReader(store, max(0, budget - selected.memory.size -
@@ -265,6 +267,8 @@ def run_with_context(store: Store, session: str, question: str, complete: Callab
                "memory_delivery": memory_delivery, "cited_memory_ids": cited,
                "memory_sources": [{k: fact[k] for k in ("id", "source_turn") if k in fact}
                                   for fact in (facts.get(m["id"], m) for m in memory_delivery)]}
+    if signal_memory and not public_only:
+        context["memory_signal"] = adapter.memory_signal
     if reader:
         context.update(memory_strategy="combined" if combined else "adaptive",
                        memory_bytes_remaining=reader.remaining)
@@ -353,23 +357,26 @@ def run_turn(store: Store, session: str, text: str, complete: Callable[[dict], d
         if instruction:
             resolve_review(store, session, turn_id, text, instruction)
             return store.turn(session, turn_id)
+        mode = memory_mode(store, None)
+        if workspace and not (session_only or public_only) and mode is None:
+            initialize_memory(store)
+            mode = "auto"
         revision = store.access_revision()
         permission_revision = store.access_revision(include_memory=False)
         memory_scope = scope_for(store, session)
-        mode = memory_mode(store, None)
+        policy = policy_state(store)
         if workspace or mode == "off":
-            historical_replay = profile == "legacy" and mode is None
-            if not historical_replay:
-                recall_memory = mode in ("review", "auto")
-                auto_memory = mode == "auto"
-                memory_candidates = recall_memory
-                adaptive = recall_memory and profile in ("general", "research") and policy_state(store)["enabled"]
-                link_topics = profile != "legacy"
-
-                history_access = recall_memory and profile in ("general", "research")
+            recall_memory = mode in ("review", "auto")
+            auto_memory = mode == "auto"
+            memory_candidates = recall_memory
+            history_access = recall_memory and profile in ("general", "research")
+            adaptive = history_access and policy["enabled"]
+            link_topics = profile != "legacy"
         if session_only or public_only:
             recall_memory = auto_memory = memory_candidates = adaptive = history_access = False
-        simple = policy_state(store)["strategy"] == "simple"
+        strategy = policy["strategy"]
+        semantic = workspace and strategy == "combined" and memory_candidates
+        private_input = semantic and protected_input(text)
         def on_event(kind, payload):
             store.append_turn_event(session, turn_id, kind, payload, access_revision=revision)
 
@@ -415,7 +422,7 @@ def run_turn(store: Store, session: str, text: str, complete: Callable[[dict], d
                 raise ModelTransportError(f"模型传输回调失败（{type(exc).__name__}）。") from exc
 
         prior = re.fullmatch(r"复盘技能\s*#([1-9][0-9]{0,17})",text.strip())
-        allow_learning = learn_skills and not (session_only or public_only or (media and media.files))
+        allow_learning = learn_skills and not (session_only or public_only or private_input or (media and media.files))
         if prior:
             if allow_learning:
                 from evomind.skills.optimizer import reflect
@@ -428,22 +435,24 @@ def run_turn(store: Store, session: str, text: str, complete: Callable[[dict], d
                 message = "本轮未开启技能学习，未发送历史资料。"
             store.finish_turn(session,turn_id,ChatRunResult(message,"final_answer",[],[],{"depends_on_context":False}))
             return store.turn(session,turn_id)
-        extract_enabled = memory_candidates or auto_memory
-        eligible = (extract_enabled and not requests_task_resume(text)
-                    and (not (simple or adaptive) or eligible_for_extraction(text)))
-        version_snapshot = {}
-        if eligible:
-            for row in store.current(scope=session, include_conditions=True, include_expired=True):
-                key = row["subject"] + ("\n" + row["condition"] if row["condition"] else "")
-                version_snapshot[key] = row["id"]
-        topics = None
-        permitted = set()
-        if eligible:
-            permitted = {row["id"] for row in store.current(scope=session, agent_use=True, include_conditions=True)}
-        if link_topics and eligible:
-            topics = dict(list((key, version) for key, version in version_snapshot.items() if version in permitted)[:16])
+        eligible = (memory_candidates or auto_memory) and not private_input and not requests_task_resume(text)
+        if not semantic and (strategy == "simple" or adaptive):
+            eligible = eligible and eligible_for_extraction(text)
+
+        # 单个高水位隔离答复期间发生的修改。没有提取意向的回合不扫描记忆表。
+        watermark = None
+        if eligible and semantic:
+            watermark = store.db.execute("SELECT COALESCE(MAX(version),0) FROM memory_identity").fetchone()[0]
+        version_snapshot, permitted, topics = {}, set(), None
+        if eligible and not semantic:
+            version_snapshot = topic_versions(store, session)
+            permitted = {row["id"] for row in store.current(scope=session, agent_use=True, include_conditions=True,
+                                                           topic_refs=True)}
+            if link_topics:
+                topics = dict([(key, v) for key, v in version_snapshot.items() if v in permitted][:16])
         result = run_with_context(store, session, text, send, budget=budget, window=window,
-                                  max_tool_calls=max_tool_calls, conversation=True, memory_enabled=eligible,
+                                  max_tool_calls=max_tool_calls, conversation=True, memory_enabled=eligible and not semantic,
+                                  signal_memory=eligible and semantic,
                                   profile=profile, history_bytes=history_bytes, recall_memory=recall_memory, adaptive=adaptive,
                                   history_access=history_access and mode in ("review","auto"), access_revision=revision,
                                   keep_latest_excerpt=keep_latest_excerpt,allow_skills=not (session_only or public_only), inspect=inspect, media=media,
@@ -453,39 +462,29 @@ def run_turn(store: Store, session: str, text: str, complete: Callable[[dict], d
                                   compaction=compaction, expected_calls=expected_calls, meter=meter)
         if meter:
             result.context["turn_budget"] = meter.receipt()
-        if session_only or public_only:
+        if session_only or public_only or private_input:
             result.context["private_turn"] = True
+        signal = result.context.get("memory_signal")
         should_extract = eligible and result.stop_reason == "final_answer"
+        if semantic and should_extract:
+            should_extract = signal in ("YES", "MAYBE") and can_supply_evidence(text, has_prior=bool(watermark))
         should_extract = should_extract and store.access_revision(include_memory=False) == permission_revision and memory_mode(store, None) != "off"
         if adaptive and should_extract:
             should_extract = policy_state(store)["enabled"]
         if adaptive and hasattr(result, "context"):
-            result.context["extraction_eligible"] = eligible
-        version = LINKED_VERSION if topics is not None else PROMPT_VERSION
+            result.context["extraction_eligible"] = should_extract if semantic else eligible
+        version = SEMANTIC_VERSION if semantic else (LINKED_VERSION if topics is not None else PROMPT_VERSION)
         store.finish_turn(session, turn_id, result, extraction_version=version if should_extract else None)
         if should_extract:
-            extraction = extract_candidates(text, send, topics=topics)
+            if semantic:
+                version_snapshot = topic_versions(store, session, watermark=watermark)
+                if link_topics:
+                    topics = related_topics(text, version_snapshot)
+                permitted = set((topics if topics is not None else version_snapshot).values())
+            extraction = extract_candidates(text, send, topics=topics, semantic=semantic)
             if meter:
                 extraction["turn_budget"] = meter.receipt()
-            bases = []
-            for candidate in extraction.get("candidates", ()):
-                key = normalized(candidate["topic"])
-                if candidate.get("condition"):
-                    key += "\n" + normalized(candidate["condition"])
-                base = version_snapshot.get(key)
-                bases.append(base)
-                if "base_version" in candidate:
-                    candidate["base_version"] = base
-            exceptions = []
-            for exception in extraction.pop("exceptions", ()):
-                key = normalized(exception["topic"])
-                if exception.get("condition"):
-                    key += "\n" + normalized(exception["condition"])
-                base = version_snapshot.get(key)
-                if base in permitted:
-                    exceptions.append({"version": base, "start": exception["start"], "end": exception["end"]})
-            if exceptions:
-                extraction["exceptions"] = exceptions
+            bases = bind_versions(store, extraction, version_snapshot, permitted, signal=signal)
             store.finish_extraction(session, turn_id, {"version": version, "scope": memory_scope, **extraction},
                                     auto_write=auto_memory, revision=permission_revision, bases=bases)
         if allow_learning and result.history and result.stop_reason in (

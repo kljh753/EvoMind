@@ -28,7 +28,7 @@ def proposal(store, turn_id, text, value, decision, *, response="收到", sent=N
             return answer(json.dumps({"candidates": [entry]}, ensure_ascii=False))
         if sent is not None:
             sent.append(payload["messages"])
-        return answer(response)
+        return answer(response + ("\n@wm:Y" if "@wm:" in payload["messages"][0]["content"] else ""))
 
     return run_turn(store, "a", text, complete, turn_id=turn_id, workspace=True)
 

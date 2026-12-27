@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from evomind.context.checkpoint import save_checkpoint
 from evomind.context.epochs import load_projection
 from evomind.core.chat import run_turn
-from evomind.memory.center import change_memory, set_mode
+from evomind.memory.center import change_memory, initialize_memory
 from evomind.memory.citations import answer_memories, rate_memory
 from evomind.memory.history import change_access
 from evomind.skills.gate import validate
@@ -37,9 +37,9 @@ def replay(*responses):
 
 def memory(root):
     with open_store(root/"memory.db") as store:
-        set_mode(store,"review","combined")
+        initialize_memory(store)
         version = store.remember("s","配色","浅蓝","preference")
-        t = run_turn(store,"s","配色",replay(answer(f"建议浅蓝。\n[[memory:{version},9999]]")),
+        t = run_turn(store,"s","配色",replay(answer(f"建议浅蓝。\n[[memory:{version},9999]]\n@wm:N")),
                      turn_id="a",workspace=True)
         refs = answer_memories(store,"s",t)
         assert [(r["id"],r["cited"]) for r in refs]==[(version,True)]
@@ -52,7 +52,7 @@ def memory(root):
 def continuity(root):
     db = root/"tasks.db"
     with open_store(db) as store:
-        set_mode(store,"review","simple")
+        initialize_memory(store)
         project = manage(store,"a",{"action":"create","name":"演示项目"})["id"]
         for name in ("a","b"):
             store.note(name,"准备")

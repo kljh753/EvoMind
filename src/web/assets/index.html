@@ -32,7 +32,7 @@
         <label class="attachment-button" data-icon="attach"><span class="sr">添加附件</span><input id="attach" type="file" aria-label="添加附件" multiple accept="image/png,image/jpeg,image/webp,audio/wav,video/mp4"></label>
         <a id="model-link" href="/settings" data-destination="/settings"><span id="mode">正在连接</span></a>
         <details class="composer-options" id="composer-options"><summary>本轮选项</summary><div class="composer-menu">
-          <label><input type="checkbox" id="session-only">仅用当前对话</label>
+          <button type="button" id="session-only" class="text-action" title="这次发送不读写长期记忆，仍保留本地会话">仅用当前对话发送</button>
           <label id="tool-scope-field" hidden>本轮工具<select id="tool-scope"><option value="">会话与记忆</option></select></label>
           <label id="media-share" hidden><input id="share-media" type="checkbox">允许本轮向 DeepSeek 发送附件图片和视频采样帧</label>
         </div></details>

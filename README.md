@@ -71,7 +71,7 @@ python -m evomind --db private/live.sqlite3 chat --deepseek --budget-usd 0.03 --
 python -m evomind --db private/live.sqlite3 usage
 ```
 
-示例为整个数据库设置累计 12 次请求、估算 0.03 美元的上限。Web 与 CLI 共享额度，重启需沿用相同参数。缺少用量回执时暂停后续请求，实际费用以供应商账单为准。
+示例为整个数据库设置累计 12 次请求、估算 0.03 美元的上限。Web 与 CLI 共享额度，重启需沿用相同参数。按需发起的记忆提取请求也计入额度。缺少用量回执时暂停后续请求，实际费用以供应商账单为准。
 
 **Embedding 配置**　默认在本机用获准文本构建稀疏向量，无需额外服务。可选用 `python -m pip install -e ".[semantic]"` 安装 CPU 依赖，将环境变量 `EVOMIND_EMBEDDING_DIR` 指向可信的本地模型目录。英文示例为 [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)，目录需包含同一版本的 `tokenizer.json` 和重命名为 `model.onnx` 的 `onnx/model_quint8_avx2.onnx`。程序不会自动下载模型。
 
@@ -79,7 +79,7 @@ python -m evomind --db private/live.sqlite3 usage
 
 1. **组装上下文。** 读取当前任务、近期对话、有效记忆和可用技能，按需恢复检查点，检查完整请求的预算。
 2. **执行与观察。** 模型可以直接回答，也可以请求工具。Runtime 核对权限，记录调用和结果，将观察结果交给模型继续决策。
-3. **提取与复用。** 答复保存后，按配置分别提取记忆或复盘技能。后续任务可以检索已生效的版本。一次任务可以不产生任何更新。
+3. **提取与复用。** 完整答复保存后，系统按需提取记忆。启用技能学习时还可复盘工具轨迹。后续任务可以检索已生效的版本。
 
 ![任务从输入、工具调用和结果反馈，到选择性学习与后续复用的端到端流程](docs/images/end-to-end-workflow.png)
 
@@ -98,15 +98,19 @@ python -m evomind --db private/live.sqlite3 usage
 
 ## 长期记忆
 
-EvoMind 将文本记忆分为事实、偏好和经验。新库默认关闭自动记忆。启用后，[写入流程](src/memory/formation.py)根据当前用户原话提出候选，校验来源、条件和版本，再按策略提交审核或保存。项目范围、有效期、纠正和撤权决定后续能否使用该版本。
+Web 和 CLI 内置长期记忆，保留事实、偏好和经验。主模型在回答时判断本轮信息是否值得复用，省略“我”的表达也能进入候选流程。完整答复落库后，系统最多再发起一次[无工具提取](src/memory/formation.py)，只从本轮用户原话取证。同一作用域内最多提供 16 个可用主题及其条件供匹配。
+
+系统逐条核对原文、否定、条件和版本。证据充分的独立信息可以自动保存，存疑或冲突的内容留在记忆中心待确认。可逐条纠正、停用、恢复或遗忘。跨会话读取历史原文仍须单独授权。Web 的「本轮选项 → 仅用当前对话发送」只对这次发送生效，保留本地对话记录。旧库曾明确关闭记忆时，原记忆会停用，历史授权会暂停。
 
 ![记忆系统的写入、检索、演化、证据与存储](docs/images/memory-architecture.png)
 
-- **混合检索。** `combined` 模式下，`memory_search` 用 [Reciprocal Rank Fusion](src/core/retrieval.py) 融合 BM25 和向量相似度。配置[本地语义模型](src/core/semantic.py)后，长期记忆和获准历史都支持句向量检索。先过滤权限再编码，向量不写入数据库。
+- **混合检索。** 系统自动提供相关背景，模型也能按需查询。`memory_search` 用 [Reciprocal Rank Fusion](src/core/retrieval.py) 融合 BM25 和向量相似度。配置[本地语义模型](src/core/semantic.py)后，长期记忆和获准历史都支持句向量检索。先过滤权限再编码，向量不写入数据库。
 - **索引复用。** Web 在启动和记忆整理后预计算最近作用域的无条件记忆，CLI 在首次检索时构建。每次检索都重新核对权限、有效期与版本。候选集不变时复用 BM25 和文档向量，变化时更新统计量并只复用输入完全相同的 ONNX 批次。索引仅驻留在进程内，超出容量仍检索全部候选。用 `python benchmarks/run_retrieval_latency.py --size 1000 --passes 3` 可在临时库测量首次、重复和改写后的查询耗时。
 - **时间与变化。** [时间线索](src/memory/timeline.py)以发言日期解释“昨天”“上个月”等表达。模型可用 [`memory_history`](src/memory/policy.py) 按主题、时间和适用条件查版本。变化原因须能在当前获准读取的用户原文中核对。
 - **证据回溯。** [历史检索](src/memory/history.py)可在单独授权后找回未被提取的原话。`MEMORY.md` 和 `preferences.md` 是从 SQLite 生成的视图。
 - **Memory Inspector。** 在记忆中心筛选条目、展开时间线或查看演化关系图。实线连接长期版本，虚线标出单次例外和到期事件。点击节点可核对当时的值、变化原因及获准原话。[回答引用](src/memory/citations.py)只接受本轮实际提供且仍有效的版本。模型声明引用并不能证明它对回答的因果影响。
+
+运行 `python benchmarks/run_memory_writes.py --details` 可在内存库回放 [200 条合成输入](benchmarks/run_memory_writes.py)，查看候选、实际写入、漏记、误记与请求开销。模型判断和提取结果均为预设，用于检查写入流程，无法衡量真实模型的判断能力。
 
 运行 `python examples/memory_evolution.py` 可在临时库中[离线演示](examples/memory_evolution.py)周报接收时间的变化。打开终端显示的 `/memory` 地址，点击「演化关系图」，用左右方向键逐个查看事件。示例使用合成对话和脚本回放，无需 API Key。按 Ctrl+C 退出后清理临时库。
 

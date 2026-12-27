@@ -137,7 +137,7 @@ def test_cli_replay_and_v5_database(tmp_path):
         db.execute("PRAGMA user_version=5")
     cmd = [sys.executable, "-X", "utf8", "-m", "evomind", "--db", str(path), "--session", "reading"]
     fixture = Path(__file__).resolve().parents[1] / "examples/memory-candidates-replay.json"
-    chat = subprocess.run(cmd + ["chat", "--memory-candidates", "--replay", str(fixture), QUOTE],
+    chat = subprocess.run(cmd + ["chat", "--replay", str(fixture), QUOTE],
                           capture_output=True, encoding="utf8", check=True)
     assert "记忆候选 1 条" in chat.stderr
     turn_id = re.search(r"回合 ([0-9a-f]{32})", chat.stderr)[1]

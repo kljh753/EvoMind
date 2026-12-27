@@ -19,17 +19,17 @@ const original="tone = old\n", file=path.join(work,"draft.txt");
 fs.writeFileSync(file,original);
 const digest=crypto.createHash("sha256").update(original).digest("hex");
 const cli=(...tail)=>execFileSync(py,[...args,...tail],{encoding:"utf8",windowsHide:true});
-cli("memory-settings","--mode","review","--strategy","combined");
 cli("remember","配色","天青","--type","preference");
 const answer=content=>({choices:[{finish_reason:"stop",message:{role:"assistant",content}}]});
 const call=(name,params)=>({choices:[{finish_reason:"tool_calls",message:{role:"assistant",tool_calls:[
   {type:"function",id:name,function:{name,arguments:JSON.stringify(params)}}]}}]});
 fs.writeFileSync(replay,JSON.stringify([
-  answer("使用天青。\n[[memory:1,99999]]"),
+  answer("使用天青。\n[[memory:1,99999]]\n@wm:N"),
   call("read_context",{source:"2"}),call("read_skill",{skill:"1"}),
   call("read_skill_resource",{skill:"1",path:"references/list.md"}),
   call("read_file",{path:"draft.txt"}),
   call("edit_file",{path:"draft.txt",old:"old",new:"sky",sha256:digest}),
+  // Task resume has citations but does not request an extraction signal.
   answer("已按天青方案调整 draft.txt，文件内容已核对。\n[[memory:1]]")
 ]));
 
@@ -106,6 +106,7 @@ async function main(){
     const data=await (await page.request.get(base+"/api/chat?session=demo")).json();
     assert.equal(data.items.at(-1).context.task_checkpoint.status,"used");
     assert.equal(data.items.at(-1).memories[0].cited,true);
+    assert.equal(data.items.at(-1).extraction,null);
     assert.equal(data.items.at(-1).context.used_skills[0].version,1);
     assert.equal(data.items.at(-1).calls.some(x=>x.error),false);
     // Pull the cited answers into a cached older page, then invalidate them externally.
@@ -116,7 +117,9 @@ async function main(){
     await page.reload();
     await page.locator("#older").click();
     await page.locator(".answer-memories").first().getByText(/引用了 1 条记忆/).waitFor();
-    cli("memory-settings","--mode","off");
+    const disabled=await page.request.post(base+"/api/memory/change",{
+      headers:{Origin:base},data:{session:"demo",action:"disable",topic:"配色",version:1}});
+    assert.equal(disabled.status(),200);
     await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
     await page.locator(".answer-memories").first().waitFor({state:"detached"});
     assert.equal(await page.locator(".memory-votes").count(),0);

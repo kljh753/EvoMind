@@ -19,10 +19,9 @@ const call = (name,args)=>({choices:[{finish_reason:"tool_calls",message:{role:"
   type:"function",id:crypto.randomUUID(),function:{name,arguments:JSON.stringify(args)}
 }]}}]});
 const recover = ()=>[call("search_history",{query:"SQLite"}),call("read_context",{source:"1"}),final("当时只有一人维护，选择了 SQLite。下一步先做历史搜索。")];
-const fixture=[final(rich),final("下一步先做历史搜索。"),final("可以在记忆中心审核。"),
+const fixture=[final(rich),final("下一步先做历史搜索。"),final("可以在记忆中心审核。\n@wm:M"),
   final(JSON.stringify({candidates:[{type:"plan",topic:"长期目标",value:"研究索引",quote:note}]})),
-  // “我的长期目标是什么？” also runs the separate candidate extraction request.
-  final("目前确认的目标是研究历史搜索。\n[[memory:6,9999]]"),final(JSON.stringify({candidates:[]})),...recover(),call("read_skill",{skill:"1"}),...recover(),
+  final("目前确认的目标是研究历史搜索。\n[[memory:6,9999]]\n@wm:N"),...recover(),call("read_skill",{skill:"1"}),...recover(),
   call("read_skill",{skill:"1"}),...recover()];
 const replay=path.join(folder,"replay.json");
 fs.writeFileSync(replay,JSON.stringify(fixture));
@@ -42,7 +41,10 @@ def post(key, body, *, on_token):
         first = {"choices":[{"delta":{"content":"第一段流式文本"}}]}
         yield ("data: "+json.dumps(first)+"\\n").encode()
         time.sleep(1.5)
-        last = {"choices":[{"delta":{"content":"，模型回执已完成。"},"finish_reason":"stop"}],
+        tagged = "@wm:" in json.loads(body)["messages"][0]["content"]
+        for chunk in (["，模型回执已完成。\\n@","w","m:"] if tagged else ["，仅本轮"]):
+            yield ("data: "+json.dumps({"choices":[{"delta":{"content":chunk}}]})+"\\n").encode()
+        last = {"choices":[{"delta":{"content":"N" if tagged else "。"},"finish_reason":"stop"}],
                 "usage":{"prompt_tokens":20,"completion_tokens":8}}
         yield ("data: "+json.dumps(last)+"\\n").encode()
         yield b"data: [DONE]"
@@ -86,7 +88,8 @@ async function main(){
     await btn("折叠侧栏").click();await page.reload();await btn("展开侧栏").click();
     assert.equal(await btn("折叠侧栏").getAttribute("aria-expanded"),"true");
     await send(question);await page.locator(".markdown table").waitFor();await page.locator(".markdown math").waitFor();await page.locator("pre code .hljs-built_in").waitFor();await shot("chat");
-    await send("下周先做历史搜索。");await nav("设置");await page.locator("#setting").selectOption("review");await page.getByText("已保存记忆设置。").waitFor();
+    await send("下周先做历史搜索。");await nav("设置");await page.getByText(/长期记忆已内置/).waitFor();
+    assert.equal(await page.locator("#setting").count(),0);
     await page.locator("#back").click();await send(note);await nav("记忆中心");await page.locator("#reviews").getByRole("button",{name:"确认",exact:true}).click();await page.locator("#memories article").first().waitFor();
     page.once("dialog",d=>d.accept("研究历史搜索"));await page.locator("#memories").getByRole("button",{name:"纠正"}).click();await page.locator("#memories").getByText("研究历史搜索",{exact:true}).waitFor();
     assert.deepEqual(await page.locator("aside [data-destination]").allTextContents(),["对话","记忆中心","技能库","设置"]);
@@ -176,7 +179,9 @@ async function main(){
     assert.equal(new URL(retired.url()).pathname,"/tasks");
     assert.equal((await retired.json()).error,"找不到此页面。");
     assert.equal(new URL(retired.url()).searchParams.get("session"),"demo");
-    await nav("设置");await shot("settings");await page.locator("#back").click();await btn("当前对话操作").click();await menu("重命名").click();await page.getByLabel("对话名称").fill("我的项目");await btn("保存名称").click();await page.locator("#title").filter({hasText:"我的项目"}).waitFor();
+    await nav("设置");await page.getByText(/长期记忆已内置/).waitFor();
+    await page.getByText(/已授权至 #/).first().waitFor();
+    await shot("settings");await page.locator("#back").click();await btn("当前对话操作").click();await menu("重命名").click();await page.getByLabel("对话名称").fill("我的项目");await btn("保存名称").click();await page.locator("#title").filter({hasText:"我的项目"}).waitFor();
     await page.locator("#session-search").fill("SQLite");await page.locator("#sessions").getByText("项目笔记").click();await page.locator(".markdown table").waitFor();
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.reload();await page.locator(".markdown table").waitFor();
@@ -332,6 +337,15 @@ async function main(){
     await btn("重新编辑问题").click();assert.equal(await page.locator("#message").inputValue(),streamPrompt);
     await send("请确认下一次请求能够结束");
     await page.getByText("第一段流式文本，模型回执已完成。",{exact:true}).waitFor();
+    assert.doesNotMatch(await page.locator("#items").innerText(),/@wm:/);
+    await page.locator("#message").fill("仅这次不用长期记忆");
+    await page.locator("#composer-options summary").click();
+    await btn("仅用当前对话发送").waitFor();
+    await shot("private-turn");
+    const [privateTurn]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==="/api/turn"),
+      btn("仅用当前对话发送").click()]);
+    assert.equal(privateTurn.request().postDataJSON().session_only,true);
+    await page.getByText("第一段流式文本，仅本轮。",{exact:true}).waitFor();
     const streamClosed=once(child,"exit");child.kill();await streamClosed;
     const sourceRoot=path.resolve(folder,"public-source");
     fs.mkdirSync(sourceRoot);

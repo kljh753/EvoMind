@@ -17,8 +17,7 @@ from evomind.memory.history import change_access
 from evomind.llm.deepseek_client import DeepSeekClient, budget_status
 from evomind.llm.deepseek_transport import load_key
 from evomind.core.models import ModelProtocolError, paper_author_script
-from evomind.memory.center import initialize_memory, memory_mode, set_mode
-from evomind.memory.policy import STRATEGIES, policy_state
+from evomind.memory.center import initialize_memory
 from evomind.memory.citations import answer_memories
 from evomind.memory.notes import scope_for
 from evomind.memory.review import describe, reviews, review_instruction
@@ -64,8 +63,7 @@ def terminal_chat(store, args, complete):
         raise ValueError("CLI 每轮只能选择只读目录或任务目录。")
     tools = next(iter(scopes.values()),None)
     client = network_client(store, args)
-    if args.profile != "legacy":
-        initialize_memory(store, "auto" if args.auto_memory else ("review" if args.memory_candidates else "off"))
+    initialize_memory(store)
     if args.replay is not None:
         complete = replay_transport(args.replay)
         print("离线回放 · 回复来自文件。", file=sys.stderr)
@@ -76,8 +74,8 @@ def terminal_chat(store, args, complete):
         turn_id = uuid4().hex
         print(f"回合 {turn_id}", file=sys.stderr, flush=True)
         transport = partial(client.complete, session=args.session, turn_id=turn_id) if client else complete
-        turn = run_turn(store, args.session, text, transport, turn_id=turn_id, memory_candidates=args.memory_candidates,
-                        auto_memory=args.auto_memory, profile=args.profile, history_bytes=args.history_bytes,
+        turn = run_turn(store, args.session, text, transport, turn_id=turn_id,
+                        profile=args.profile, history_bytes=args.history_bytes,
                         input_token_limit=args.input_token_limit, history_summary=args.history_summary, workspace=True,
                         task_tools=tools,limits=args.limits,
                         compaction=args.compaction, expected_calls=args.expected_calls,learn_skills=args.learn_skills,
@@ -173,15 +171,10 @@ def chat_options(conversation):
     conversation.add_argument("--max-turn-tokens", type=int, help="单回合累计输入和输出 Token 上限")
     conversation.add_argument("--max-tool-calls", type=int, help="本轮可分派工具的次数，0 为禁用")
     conversation.add_argument("--turn-seconds", type=int, default=120, help="到期后停止新分派，默认 120 秒")
-    conversation.add_argument("--memory-candidates", action="store_true", help="每个成功回合追加一次无工具的记忆候选提取")
-    conversation.add_argument("--auto-memory", action="store_true", help="启用提取并允许自动保存明确自述的新计划或偏好")
     conversation.add_argument("--learn-skills",action="store_true",help="允许使用额外模型请求复盘工具轨迹，仅生成候选")
 
 
 def add_local_commands(commands):
-    settings = commands.add_parser("memory-settings", help="查看或明确修改工作区的记忆读写策略")
-    settings.add_argument("--mode", choices=("off","review","auto"))
-    settings.add_argument("--strategy", choices=STRATEGIES)
     commands.add_parser("baseline", help="原本地规则问答与显式记忆指令").add_argument("text")
     commands.add_parser("history", help="查看当前会话记录和执行轨迹").add_argument("--limit", type=int, default=20)
     turn = commands.add_parser("turn", help="按编号查看当前会话的原话、回合状态及 Runtime 轨迹")
@@ -295,11 +288,7 @@ def execute_command(parser, args, complete):
             serve(args, replay_transport(args.replay) if args.replay else complete)
             return 0
         with open_store(args.db) as store:
-            if args.command == "memory-settings":
-                if args.mode or args.strategy:
-                    set_mode(store, args.mode or memory_mode(store, "off"), args.strategy)
-                data = {"mode": memory_mode(store, "off"), "strategy": policy_state(store)["strategy"]}
-            elif args.command == "sessions":
+            if args.command == "sessions":
                 data = store.sessions()
             elif args.command == "skill":
                 data = manage_skill(store,args)

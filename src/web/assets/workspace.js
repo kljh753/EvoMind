@@ -307,23 +307,8 @@ function settingsScreen(s){
     snapshot.replaceChildren(...current.slice(0,3).map(row=>node("li",row.topic+" · "+row.value)));
     if(!current.length)snapshot.append(node("li","当前作用域暂无有效记忆。"));
   }).catch(e=>{el("notice").textContent=e.message;});
-  const label=node("label","工作区聊天记忆"),setting=node("select");setting.id="setting";label.append(setting);pref.append(label);
-  for(const [v,t] of [["off","关闭"],["review","每条先审核"],["auto","符合证据规则的记忆可自动保存"]]){
-    const o=node("option",t);o.value=v;setting.append(o);
-  }
-  setting.value=s.memory_mode;
-  const strategyLabel=node("label","记忆读取方式"), strategy=node("select");
-  strategyLabel.append(strategy);pref.append(strategyLabel);
-  for(const [v,t] of [["combined","自动提供 + 按需检索"],["simple","自动提供"],["adaptive","仅按需检索"],["adaptive-exact","按需检索，优先精确匹配"],["baseline","旧版对照"]]){
-    strategy.append(new Option(t,v));
-  }
-  strategy.value=s.memory_strategy;
-  setting.onchange=strategy.onchange=async()=>{
-    setting.disabled=strategy.disabled=true;
-    try{await change("/api/memory/settings",{mode:setting.value,strategy:strategy.value},"已保存记忆设置。");}
-    catch(e){setting.value=s.memory_mode;strategy.value=s.memory_strategy;el("notice").textContent=e.message;}
-    finally{setting.disabled=strategy.disabled=false;}
-  };
+  pref.append(node("p","长期记忆已内置。回答时按需检索，答复后核对本轮原话，存疑内容留待确认。"),
+    node("p","可在记忆页逐条管理。用「仅用当前对话发送」可让这一轮跳过长期记忆和技能学习。","hint"));
   for(const row of s.grants){
     const a=node("article");pref.append(a);a.append(node("strong",row.title),node("p",(row.project || "未分组")+" · "+(row.through_id?"已授权至 #"+row.through_id:"未授权")));
     if(row.through_id!==row.latest)a.append(action("授权已有回合",()=>change("/api/history/access",{session:row.session,action:"grant"})));

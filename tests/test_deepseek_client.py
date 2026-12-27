@@ -145,6 +145,8 @@ def post(key, body):
         message['tool_calls'] = [{'id': tool[0], 'type':'function', 'function':{
             'name':tool[0], 'arguments':json.dumps(tool[1])}}]
     else:
+        if 'response_format' not in request:
+            content += '\\n@wm:Y' if last['role'] == 'tool' or '研究方向是' in last['content'] else '\\n@wm:N'
         message['content'] = content
     return {'choices':[{'finish_reason':reason,'message':message}],'model':request['model'],
             'usage':{'prompt_tokens':100, 'completion_tokens':20}}
@@ -160,10 +162,10 @@ def test_paper_assistant_cli_two_sessions_through_budgeted_transport(tmp_path):
         return subprocess.run(cmd, capture_output=True, encoding="utf8", check=True).stdout.strip()
 
     live_options = ["chat", "--profile", "legacy", "--deepseek", "--budget-usd", "0.03", "--max-requests", "12"]
-    assert cli("A", *live_options, "--memory-candidates", "我的研究方向是图检索。请查 E17 的第一作者。") == "林悦"
+    assert cli("A", *live_options, "我的研究方向是图检索。请查 E17 的第一作者。") == "林悦"
     assert "已记住" in cli("A", "chat", "确认记住")
     assert cli("B", *live_options, "接着读什么？") == "图检索"
-    cli("B", *live_options, "--auto-memory", "我的研究方向是证据检索。")
+    cli("B", *live_options, "我的研究方向是证据检索。")
     assert "图检索" in cli("B", "chat", "查看待确认记忆")
     assert "已记住" in cli("B", "chat", "确认记住")
     assert cli("C", *live_options, "接着读什么？") == "证据检索"

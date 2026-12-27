@@ -26,7 +26,7 @@ from evomind.llm.deepseek_transport import load_key
 from evomind.memory.history import change_access, number, sources
 from evomind.memory.center import (
     change_memory, initialize_memory, memory_mode, memory_rows, memory_timeline, overview, search_hits,
-    set_mode, version_history, version_record,
+    version_history, version_record,
 )
 from evomind.memory.policy import consolidate, policy_state, precompute
 from evomind.memory.citations import available_versions, visible_memories, rate_memory, usage_by_version
@@ -116,14 +116,9 @@ def serve(args, complete=None):
     if not 0 <= args.port <= 65535:
         raise ValueError("端口应在 0 至 65535 之间")
     mode = "DeepSeek" if args.deepseek else ("离线回放" if complete else "本地模式")
-    default_memory = "auto" if args.auto_memory else ("review" if args.memory_candidates else "off")
-
     indexes = SearchIndexes()
     with open_store(args.db, indexes=indexes) as initial:
-        if memory_mode(initial, None) is None and args.profile in ('general','research'):
-            set_mode(initial, default_memory, 'combined')
-        else:
-            initialize_memory(initial, default_memory)
+        initialize_memory(initial)
 
     tool_scopes = task_registries(args)
     if args.public_web:
@@ -252,7 +247,7 @@ def serve(args, complete=None):
                             learn_skills=args.learn_skills,
                             tasks=checkpoint_options(store,session), checkpoint=load_checkpoint(store,session),
                             unresolved=unresolved_calls(store,session),
-                            key_present=bool(load_key()), model_enabled=model_enabled.is_set(), tool_scopes=list(tool_scopes), memory_mode=memory_mode(store, default_memory), grants=sources(store), asr=media.asr_usage(store), budget=ledger, requested_cap=None,
+                            key_present=bool(load_key()), model_enabled=model_enabled.is_set(), tool_scopes=list(tool_scopes), memory_mode=memory_mode(store, "auto"), grants=sources(store), asr=media.asr_usage(store), budget=ledger, requested_cap=None,
                             requested_limit=None,
                             removed=[dict(r) for r in store.db.execute("SELECT session,title FROM session_display WHERE hidden=1")]))
                     if url.path == "/api/history":
@@ -289,7 +284,7 @@ def serve(args, complete=None):
                                 if query.get("timeline") == ["1"]:
                                     return self.respond(200, memory_timeline(store, row, session))
                                 return self.respond(200, version_record(store, row, session))
-                            data = version_history(store, topic[0], session) if topic else overview(store, default_memory, session)
+                            data = version_history(store, topic[0], session) if topic else overview(store, "auto", session)
                             if not topic:
                                 if query.get("search_hits") == ["1"]:
                                     data["search_hits"] = search_hits(store, session)
@@ -315,7 +310,7 @@ def serve(args, complete=None):
         def do_POST(self):
             if not self.local_host() or self.headers.get("Origin") != f"http://{self.headers.get('Host')}":
                 return self.respond(403, {"error": "只接受本机页面发起的操作。"})
-            if self.path not in {"/api/turn", "/api/memory/settings", "/api/memory/change", "/api/history/access",
+            if self.path not in {"/api/turn", "/api/memory/change", "/api/history/access",
                     "/api/session","/api/skill","/api/stop","/api/project","/api/model","/api/media","/api/memory/feedback",
                     "/api/checkpoint"}:
                 return self.respond(404, {"error": "未知操作。"})
@@ -362,8 +357,6 @@ def serve(args, complete=None):
                         return self.respond(200,generations.progress(session,body.get("turn_id"),stop=True))
                     elif self.path == "/api/history/access":
                         change_access(store, session, body.get("action"), number(body.get("source")))
-                    elif self.path == "/api/memory/settings":
-                        set_mode(store, body.get("mode"), body.get("strategy"))
                     elif self.path == "/api/memory/change":
                         change_memory(store, session, body)
                     elif self.path == "/api/memory/feedback":

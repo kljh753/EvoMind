@@ -76,12 +76,11 @@ def test_tool_citation_requires_followup_payload_and_current_permission(tmp_path
 def test_combined_memory_tracks_both_paths_and_does_not_double_count(tmp_path):
     db = tmp_path / "a.db"
     cmd = [sys.executable, "-B", "-X", "utf8", "-m", "evomind", "--db", str(db), "memory-settings"]
-    saved = json.loads(subprocess.check_output([*cmd, "--mode", "review", "--strategy", "combined"]))
-    assert saved == {"mode": "review", "strategy": "combined"}
+    assert subprocess.run([*cmd, "--mode", "review"], capture_output=True).returncode == 2
     with open_store(db) as store:
         direct = store.remember("s", "偏好", "温和", "preference")
         via_tool = store.remember("s", "配色", "浅蓝", "fact")
-        responses = iter([lookup(), reply(f"温和浅蓝。\n[[memory:{direct},{via_tool}]]")])
+        responses = iter([lookup(), reply(f"温和浅蓝。\n[[memory:{direct},{via_tool}]]\n@wm:N")])
         result = run_turn(store, "s", "我的偏好", lambda _: next(responses), turn_id="a",
                           workspace=True)["result"]
         assert result["context"]["memory_strategy"] == "combined"
@@ -90,7 +89,7 @@ def test_combined_memory_tracks_both_paths_and_does_not_double_count(tmp_path):
         assert result["context"]["cited_memory_ids"] == [direct, via_tool]
         set_mode(store, "off")
         assert not visible(store)
-    assert json.loads(subprocess.check_output(cmd)) == {"mode": "off", "strategy": "combined"}
+    assert subprocess.run(cmd, capture_output=True).returncode == 2
 
 
 def test_history_tool_keeps_the_current_citation_without_exposing_previous_values(tmp_path):
