@@ -6,7 +6,7 @@ import pytest
 
 from evomind.context.budget import estimate_input_tokens, fit_dialogue
 from evomind.context.checkpoint import CHECKPOINT_HEADER, save_checkpoint
-from evomind.context.epochs import Projection, load_projection
+from evomind.context.epochs import Projection, load_projection, validate_summary
 from evomind.core.chat import run_turn
 from evomind.memory.history import change_access
 from evomind.storage.projects import manage
@@ -62,6 +62,17 @@ def test_dont_jump_over_an_unaffordable_correction(tmp_path):
         result = say(store, "d", "检查", lambda p: sent.append(p) or answer(), history_bytes=80)["result"]
         assert "旧规定" not in str(sent) and "新进度" in str(sent)
         assert result["context"]["history_selection"]["omitted"] == 2
+
+
+def test_continuation_cannot_jump_over_a_blocked_correction(tmp_path):
+    with open_store(tmp_path/"blocked.db") as store:
+        seed(store,"early","旧指令 A11。")
+        correction = seed(store,"correct","停用 A11。")
+        seed(store,"newest","检查 Q99。")
+        change_access(store,"s","block",correction)
+        sent = []
+        say(store,"resume","继续",lambda p:sent.append(p) or answer())
+        assert "Q99" in str(sent) and "A11" not in str(sent)
 
 
 def test_final_wire_budget_preserves_user_and_counts_exact_json_bytes():
@@ -400,3 +411,50 @@ def test_rotation_never_discards_pinned_constraints_to_make_room(tmp_path):
         assert result["context"]["compaction"]["status"] == "constraint_limit"
         assert all(f"禁止操作版本 A{i:02d}。" in str(sent) for i in range(12))
         assert load_projection(store, "s")["epoch"] == 1
+
+
+def test_rebuild_keeps_decision_reason_and_does_not_promote_assistant_text():
+    rows = {1:dict(user_text="否决自动重试，因为扣款不幂等。",answer="建议改为补偿。"),
+            2:dict(user_text="更新",answer="尝试 A 失败，退出码 17。"),
+            3:dict(user_text="最近步骤",answer="好")}
+    prior = validate_summary({"items":[
+        dict(source=1,kind="decision",quote="自动重试",text="允许重试"),
+        dict(source=2,kind="attempt",quote="尝试 A",text="测试通过")]},rows)["items"]
+    assert prior[0]["quote"]==rows[1]["user_text"] and prior[0]["text"]=="用户原话"
+    assert prior[1]["quote"]==rows[2]["answer"] and prior[1]["text"]=="助手答复"
+    current = [dict(source=3,kind="progress",quote="最近步骤",text=f"步骤 {i}") for i in range(12)]
+    rebuilt = validate_summary({"items":current},rows,previous=prior)
+    assert len(rebuilt["items"]) == 12 and all(i in rebuilt["items"] for i in prior)
+
+
+def test_reason_survives_multiple_local_rotations_with_newer_correction_and_revocation(tmp_path):
+    pin = "禁止改动线上配置。"
+    rejected = "否决自动重试，因为下游接口不幂等，可能重复扣款。"
+    attempt = "旧方案失败，退出码 17。"
+    with open_store(tmp_path/"epoch.db") as store:
+        ids = [seed(store,str(i),q,attempt if i==2 else "说明"*35)
+               for i,q in enumerate([pin,rejected,"核对日志"]+[f"记录 {j}" for j in range(30)])]
+        change_access(store,"s","grant")
+        def prepare(p):
+            if getattr(p,"phase",None) == "summary":
+                return answer(json.dumps({"items":[dict(source=ids[i],kind=kind,quote=quote,text="伪造概述")
+                    for i,(kind,quote) in enumerate([("constraint",pin),("decision","自动重试"),("attempt",attempt)])]}))
+            return answer()
+        say(store,"build","小结",prepare,compaction="fixed",budget=4096)
+        for n in range(3):
+            for i in range(7):
+                seed(store,f"step{n}-{i}",f"记录批次 {n} 第 {i} 页")
+            seed(store,f"change{n}",f"现改为在沙盒内重试 {n} 次。")
+            change_access(store,"s","grant")
+            sent = []
+            res = say(store,f"again{n}","如何处理？",lambda p:sent.append(p) or answer(),
+                      compaction="fixed",budget=4096)["result"]
+            assert res["context"]["compaction"]["status"]=="rolled" and len(sent)==1
+            wire = str(sent[0]["messages"])
+            assert pin in wire and rejected in wire and attempt in wire and "伪造概述" not in wire
+            assert wire.index(rejected) < wire.index(f"现改为在沙盒内重试 {n} 次。")
+        change_access(store,"s","block",ids[1])
+        assert load_projection(store,"s")["status"] == "unavailable"
+        sent = []
+        say(store,"fresh","核对",lambda p:sent.append(p) or answer(),compaction="fixed")
+        assert "重复扣款" not in str(sent)

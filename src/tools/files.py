@@ -53,6 +53,14 @@ class LocalFiles:
         self.identity = info = self.root.stat()
         self.grant = hashlib.sha256(f"{self.root}:{info.st_dev}:{info.st_ino}".encode("utf8")).hexdigest()
 
+    def scope_valid(self):
+        try:
+            info = self.root.lstat()
+            return (not link_like(info) and os.path.samestat(self.identity, info)
+                    and self.root.resolve(strict=True) == self.root)
+        except (OSError, RuntimeError):
+            return False
+
     def locate(self, relative):
         if (not relative or len(relative) > 240 or relative.startswith(("/", "\\")) or "\\" in relative
                 or ":" in relative or any(ord(c) < 32 for c in relative)):
@@ -204,12 +212,13 @@ class LocalFiles:
         return {"items":hits,"skipped":skipped,"truncated":False}
 
     def registry(self):
-        limits = {"permission":"local_read","timeout":6,"max_result_bytes":24000,"artifact_scope":self.grant}
+        limits = {"permission":"local_read","timeout":6,"max_result_bytes":24000,
+                  "artifact_scope":self.grant,"scope_valid":self.scope_valid}
         return {
-            "list_files": ToolSpec("path",self.list,"列出授权目录的一层结构。相对路径使用 / 分隔，根目录用 .。",**limits),
-            "search_files": ToolSpec("query",self.search,"按关键词搜索授权目录内的文本文件名和相对路径。",**limits),
-            "search_content": ToolSpec("query",self.search_content,"按文字查文件内容，返回相对路径、行号和片段。可传 path 限定子目录或文件。",
+            "list_files": ToolSpec("path",self.list,"列一层。相对路径用 /，根用 .。",**limits),
+            "search_files": ToolSpec("query",self.search,"按关键词查文本文件名和相对路径。",**limits),
+            "search_content": ToolSpec("query",self.search_content,"查正文，返回路径、行号和片段。path 可限目录或文件。",
                                        optional=("path",),**limits),
-            "read_file": ToolSpec("path",self.read,"只读一个授权目录内的 UTF-8 文本文件。可传 start 行号分页，引用相对路径和行号。",
+            "read_file": ToolSpec("path",self.read,"读授权 UTF-8 文本。start 为起始行，引用相对路径及行号。",
                                   optional=("start",),**limits),
         }

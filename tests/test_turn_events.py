@@ -31,6 +31,26 @@ def kinds(events):
     return [event["kind"] for event in events]
 
 
+def test_terminal_decision_commits_with_answer_and_rolls_back_on_storage_failure(tmp_path):
+    with open_store(tmp_path/"terminal.db") as store:
+        sql = []
+        store.db.set_trace_callback(sql.append)
+        turn = run_turn(store,"s","核对",lambda _:reply(),turn_id="done",workspace=True)
+        store.db.set_trace_callback(None)
+        assert turn["status"] == "completed"
+        marker = next(i for i,q in enumerate(sql) if "'model_action'" in q)
+        finish = next(i for i,q in enumerate(sql) if "'turn_finished'" in q)
+        assert marker < finish and "COMMIT" not in sql[marker:finish] and sql[finish+1] == "COMMIT"
+        with store.db:
+            store.db.execute("""CREATE TRIGGER fail_finish BEFORE INSERT ON turn_events
+                WHEN NEW.kind='turn_finished' BEGIN SELECT RAISE(ABORT,'simulated failure'); END""")
+        with pytest.raises(sqlite3.IntegrityError,match="simulated failure"):
+            run_turn(store,"s","核对",lambda _:reply(),turn_id="partial",workspace=True)
+        assert store.turn("s","partial")["status"] == "unfinished"
+        assert kinds(store.turn_events("s","partial")) == ["user_input","model_request","model_action"]
+        assert store.db.execute("SELECT count(*) FROM events WHERE kind='run'").fetchone()[0] == 1
+
+
 def test_read_only_tool_is_visible_before_finish(tmp_path, capsys):
     path = tmp_path / "turn.sqlite3"
     (tmp_path / "README.md").write_text("synthetic evidence", encoding="utf-8")

@@ -18,6 +18,7 @@ class ToolSpec:
     timeout: float | None = None
     max_result_bytes: int = 65536
     artifact_scope: str | None = None
+    scope_valid: Callable[[], bool] | None = None
 
     def declaration(self, name, *, legacy=False):
         field = {"type": "string"}

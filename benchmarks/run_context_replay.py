@@ -54,7 +54,135 @@ def scenarios():
         yield case, True, 0
 
 
-def run_case(store, folder, case, web, size, allocations):
+def recovery_scenarios():
+    for size in (2200, 7000):
+        yield "snapshot", True, size
+    for case in ("same", "changed", "deleted", "other_root", "revoked_receipt", "incremental",
+                 "origin", "reasons", "public_pages"):
+        yield case, True, 0
+
+
+def recovery_case(store, folder, case, size, ask, seed, observed):
+    """Pre-stage the same history. Measure only the next turn and score evidence on the wire."""
+    query, options = "继续", {}
+
+    def action(name, n, **args):
+        item = {"id":f"c{n}", "type":"function", "function":{"name":name,"arguments":json.dumps(args)}}
+        return {"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[item]}}]}
+
+    def conversation(key, text, *actions):
+        replies = iter([*actions, answer()])
+        row = ask(key,text,lambda _:next(replies),**options)
+        assert row["result"]["stop_reason"] == "final_answer"
+        change_access(store,"s","grant")
+        return row
+
+    def pages(p):
+        return [json.loads(m["content"]) for m in p["messages"] if m["role"]=="tool"]
+
+    if case == "public_pages":
+        urls = [f"https://example.org/{n}" for n in range(5)]
+        def fetch(url):
+            return dict(url=url, title="Fixture", text=url.ljust(4300,"x"), truncated=False)
+        options.update(public_only=True, max_tool_calls=8,
+                       task_tools={"read_web":ToolSpec("url",fetch,"离线页面",permission="public_web")})
+        def public(p):
+            data = pages(p)
+            if len(data) < len(urls):
+                return action("read_web",len(data),url=urls[len(data)])
+            names = {tool["function"]["name"] for tool in p["tools"]}
+            observed.append([row["url"] for row in data]==urls and "text" in data[-1] and
+                            all("text" in row or (row.get("artifact") and "read_artifact" in names) for row in data))
+            return answer()
+        return "核对五个页面", options, public
+
+    if case == "origin":
+        conversation("start","否决自动重试，因为重复扣款。")
+        for i in range(8):
+            conversation(f"next{i}","继续")
+        check = lambda text:"重复扣款" in text
+    elif case == "reasons":
+        pin, refusal, failure = "禁止改动线上配置。","否决重试，因为扣款不幂等。","方案 A 失败，退出码 17。"
+        ids = [seed(i,q,failure if i==2 else "早期资料"*25) for i,q in enumerate(
+               [pin,refusal,"检查步骤"]+[f"记录 {i}" for i in range(30)])]
+        change_access(store,"s","grant")
+        options["compaction"] = "fixed"
+        def build(p):
+            if getattr(p,"phase",None)=="summary":
+                rows = [dict(kind=k,source=ids[i],quote=q,text=q)
+                        for i,(k,q) in enumerate(zip(("constraint","decision","attempt"),(pin,refusal,failure)))]
+                return answer(json.dumps({"items":rows}),structured=True)
+            return answer()
+        ask("build","小结",build,**options)
+        for n in range(3):
+            for j in range(14):
+                seed(f"step{n}-{j}",f"记录批次 {n} 第 {j} 页。")
+            change_access(store,"s","grant")
+            if n<2:
+                ask(f"rotate{n}","复核",lambda _:answer(),**options)
+        query = "核对历史决定和失败原因"
+        check = lambda text: all(s in text for s in (pin,refusal,failure))
+    else:
+        root = folder/"files"
+        root.mkdir()
+        path = root/"doc.txt"
+        path.write_bytes(b"OLD_SAMPLE".ljust(size or 256,b"x"))
+        tools = Workspace(root).registry()
+        options["task_tools"] = tools
+        if case == "incremental":
+            tools["run_tests"] = ToolSpec("path", lambda path:dict(exit_code=1,stderr="PRIVATE_LOG",path=path),
+                                          "离线执行",permission="workspace_exec",artifact_scope=tools["read_file"].artifact_scope)
+            conversation("check","检查 Q99。",call("run_tests","test.py",0))
+            conversation("create","继续",action("create_file",0,path="new.txt",content="sample"))
+            check = lambda text: "exit=1" in text and "create_file" in text and "PRIVATE_LOG" not in text
+        else:
+            conversation("read","检查 doc.txt。",call("read_file","doc.txt",0))
+            if case == "deleted":
+                path.rename(root/"moved.txt")
+            elif case == "other_root":
+                new = folder/"other"
+                new.mkdir()
+                options["task_tools"] = Workspace(new).registry()
+            elif case == "revoked_receipt":
+                change_access(store,"s","revoke")
+            elif case != "same":
+                path.write_bytes(b"NEW_SAMPLE".ljust(size or 256,b"x"))
+            event = next(e["id"] for e in store.turn_events("s","read") if e["kind"]=="tool_result")
+            def read(p):
+                results = pages(p)
+                if not results:
+                    # Ask for the original when the model can see a handle, otherwise reread the file.
+                    if case in ("revoked_receipt","other_root"):
+                        return action("read_artifact",0,artifact=f"r-{event}")
+                    if case == "snapshot":
+                        for m in p["messages"]:
+                            if m["role"]=="user" and m["content"].startswith("历史回执") and "\n" in m["content"]:
+                                for step in json.loads(m["content"].split("\n",1)[1])["steps"]:
+                                    if step[0]=="read_file" and len(step)>2:
+                                        return action("read_artifact",0,artifact=step[2])
+                    return call("read_file","doc.txt",0)
+                result = results[0]
+                if case == "snapshot":
+                    ok = "OLD_SAMPLE" in result.get("text","") and "NEW_SAMPLE" not in str(result)
+                elif case in ("revoked_receipt","other_root"):
+                    ok = result.get("error")=="artifact_unavailable" and "OLD_SAMPLE" not in str(p["messages"])
+                else:
+                    state = "unavailable" if case=="deleted" else case
+                    ok = result.get("snapshot_state")==state and (
+                        bool(result.get("error")) if case=="deleted"
+                        else ("NEW_SAMPLE" if case=="changed" else "OLD_SAMPLE") in result["text"])
+                observed.append(ok)
+                return answer()
+            return query,options,read
+
+    def inspect(p):
+        assert "response_format" not in p
+        observed.append(check(str(p["messages"])))
+        return answer()
+    return query,options,inspect
+
+
+def run_case(store, folder, case, web, size, allocations, *, recovery=False):
     initialize_memory(store)
     client = DeepSeekClient(store, "offline", "1", 100, post=offline, max_output=512)
 
@@ -140,6 +268,9 @@ def run_case(store, folder, case, web, size, allocations):
         observed.append(checks[case])
         return answer()
 
+    if recovery:
+        query, options, provider = recovery_case(store,folder,case,size,ask,seed,observed)
+
     def bytes_used():
         return sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
 
@@ -168,14 +299,15 @@ def run_case(store, folder, case, web, size, allocations):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--allocations", action="store_true")
+    parser.add_argument("--recovery", action="store_true", help="Replay evidence recovery and access boundaries")
     args = parser.parse_args()
     os.environ["EVOMIND_EMBEDDING_DIR"] = ""
     rows = []
-    for case in scenarios():
+    for case in recovery_scenarios() if args.recovery else scenarios():
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
             with open_store(folder/"test.db") as store:
-                rows.append(run_case(store, folder, *case, args.allocations))
+                rows.append(run_case(store, folder, *case, args.allocations, recovery=args.recovery))
     source = Path(evomind.__file__).parent
     digest = hashlib.sha256()
     for path in sorted(source.rglob("*.py")):

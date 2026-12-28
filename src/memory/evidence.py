@@ -1,8 +1,10 @@
 """Resolve typed references under the current session and source grants."""
 
+import json
 from contextlib import nullcontext
 
 from evomind.storage.projects import PEERS
+from .history import granted_through, reusable_turn
 from .notes import note
 
 
@@ -15,10 +17,10 @@ def resolve_evidence(store, session, ref, *, historical=False, artifact_scope=No
         if isinstance(ref, dict) and ref.get("kind") == "artifact":
             from evomind.storage.artifacts import read
             return read(store, session, ref, artifact_scope)
-        return _resolve(store, session, ref, historical)
+        return _resolve(store, session, ref, historical, artifact_scope)
 
 
-def _resolve(store, session, ref, historical):
+def _resolve(store, session, ref, historical, artifact_scope):
     if not isinstance(ref, dict):
         return None
     kind = ref.get("kind", ref.get("role", "memory" if "version" in ref else None))
@@ -57,8 +59,18 @@ def _resolve(store, session, ref, historical):
     if not turn or (turn_id is not None and turn_id != turn["turn_id"]):
         return None
     result = {"kind": kind, "run_id": turn["run_id"], "turn_id": turn["turn_id"], "session": turn["session"]}
-    if kind != "user" and not store.completed_turns(turn["session"], 1, source=turn["run_id"]):
-        return None
+    scoped = kind == "tool" and artifact_scope is not None
+    if kind != "user":
+        rows = store.completed_turns(turn["session"], 1, source=turn["run_id"], task=scoped)
+        if not rows:
+            return None
+        if scoped and (not artifact_scope or rows[0]["work_scope"] != artifact_scope
+                       or not reusable_turn(rows[0]) or turn["run_id"] > granted_through(store, turn["session"])):
+            return None
+        if scoped and turn["session"] != session and not store.db.execute("""SELECT 1
+                FROM project_sessions a JOIN project_sessions b USING(project)
+                WHERE a.session=? AND b.session=?""", (session,turn["session"])).fetchone():
+            return None
     if kind == "attachment":
         if not isinstance(ref.get("id"), str):
             return None
@@ -78,14 +90,22 @@ def _resolve(store, session, ref, historical):
                         "status":event["payload"].get("status")}
         return None
     if kind == "tool":
-        if turn["session"] != session or not turn["answer_allowed"]:
+        if (turn["session"] != session and not scoped) or not turn["answer_allowed"]:
             return None
-        if type(ref.get("event_id")) is int:
-            for event in store.turn_events(session, turn["turn_id"]):
-                payload = event["payload"]
-                if event["id"] == ref["event_id"] and event["kind"] == "tool_result" and payload and payload["status"] == "ok":
-                    return {**result, "event_id": event["id"], "value": payload["result"]}
-            return None
+        if scoped or "event_id" in ref:
+            event = ref.get("event_id")
+            if type(event) is not int or not 0 < event < 2**63:
+                return None
+            row = store.db.execute("""SELECT payload FROM turn_events
+                WHERE id=? AND session=? AND turn_id=? AND kind='tool_result'
+                AND (access_revision=? OR (access_revision IS NULL AND ?))""",
+                (event,turn["session"],turn["turn_id"],store.access_revision(),not scoped)).fetchone()
+            if not row:
+                return None
+            payload = json.loads(row[0])
+            if payload.get("status") != "ok" or ("tool" in ref and ref["tool"] != payload.get("tool")):
+                return None
+            return {**result, "event_id":event, "value":payload["result"]}
         index = ref.get("index")
         trace = store.turn(session, turn["turn_id"])["result"]
         if type(index) is int and 0 <= index < len(trace["history"]):

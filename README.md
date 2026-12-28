@@ -90,9 +90,12 @@ python -m evomind --db private/live.sqlite3 usage
 ![上下文工程，展示上下文来源、稳定前缀、预算控制与按需加载](docs/images/context-engineering.png)
 
 - **历史与预算。** [组装器](src/context/builder.py)优先保留近期用户原话。长回复可取首尾，避免跳过更正又带回旧要求。[发送前检查](src/context/budget.py)覆盖消息、工具定义和回执，必要内容放不下时停止请求。
-- **工具回读。** 授权目录工具的成功回执超过 4 KiB 时，[产物存储](src/storage/artifacts.py)在存储上限内保留快照。多个结果累计超限或按当前增速预计会超限时，已送达的只读回执可折叠成预览，用 `read_artifact` 在本轮回读。原始回执和调用配对保留。
-- **自适应压缩。** 默认不调用模型生成摘要。授权历史并启用 `--compaction adaptive --expected-calls 4` 后，[压缩器](src/context/epochs.py)估算四次调用能否抵消摘要生成、重建和回读成本。已有摘要达到重建容量时，保留核验过的约束，用新移出窗口的用户原话滚动更新线索。
-- **任务接续。** 对当前任务说「继续」时，系统可结合近期工具状态和实际退出码恢复进度。[检查点](src/context/checkpoint.py)保存目标、约束和下一步。同项目且获授权的其他会话可用「继续任务 #编号」接续。恢复检查点后，写入或执行前必须回读并核实约束原文。中断后不会自动重放写入。
+- **可恢复压缩。** 窗口紧张时，已读的旧文件或网页可以缩成预览，保留路径、行号或 URL。`read_artifact` 能在本轮分页回读原回执，无需重新访问网页。授权目录工具的成功回执超过 4 KiB 时，[产物存储](src/storage/artifacts.py)在容量上限内保留快照。
+- **自适应压缩。** 默认不调用模型生成摘要。授权历史并启用 `--compaction adaptive --expected-calls 4` 后，[压缩器](src/context/epochs.py)估算四次调用能否抵消摘要生成、重建和回读成本。滚动更新优先保留用户约束、近期更正和有原文依据的决策、否决原因与失败记录。
+- **任务进度。** 对当前任务说「继续」，[运行时](src/context/work.py)从 SQLite 回执恢复最近的写入、失败和退出码。历史和目录均获授权时，可按编号回读旧结果。再次读取文件或运行隔离测试时，系统比对对应快照的哈希，标出变化。
+- **跨会话接续。** [检查点](src/context/checkpoint.py)保存目标、约束、进度与下一步。同项目且获授权的其他会话可用「继续任务 #编号」接续。长笔记按需加载。写入或执行前必须回读并核实用户约束原文，中断后不会自动重放写入。
+
+可运行 `python benchmarks/run_context_replay.py --recovery`，用[离线回放](benchmarks/run_context_replay.py)检查原始证据能否找回、文件变化能否识别，以及撤权后能否阻止回读。
 
 ![上下文生命周期，展示预算判断、压缩成本与从原始证据恢复任务的路径](docs/images/context-lifecycle.png)
 

@@ -156,20 +156,20 @@ class Workspace(LocalFiles):
 
     def registry(self):
         tools = super().registry()
-        bound = dict(artifact_scope=self.grant)
+        bound = dict(artifact_scope=self.grant, scope_valid=self.scope_valid)
         tools.update({
-            "create_file":ToolSpec("path",self.create,"在已有授权目录创建新文本，另传 content，不得覆盖。",
+            "create_file":ToolSpec("path",self.create,"在已有目录新建文本，传 content，禁止覆盖。",
                                    optional=("content",),permission="workspace_write",**bound),
             "edit_file":ToolSpec("path",self.edit,"先 read_file，再传原 sha256（大结果为 file_sha256）、唯一 old 和 new 精确替换。",
                                  optional=("old","new","sha256"),permission="workspace_write",**bound),
-            "run_shell":ToolSpec("command",self.shell,"受限只读命令 pwd、ls、cat、head、tail、wc -l、grep。无管道和重定向。",
+            "run_shell":ToolSpec("command",self.shell,"只读 pwd ls cat head tail wc -l grep。禁管道和重定向。",
                                  permission="local_read",timeout=5,**bound),
         })
         if self.runner:
-            tools["run_python"] = ToolSpec("path", self.execute, "在隔离的只读任务快照中运行 .py 程序。",
+            tools["run_python"] = ToolSpec("path", self.execute, "在只读隔离快照运行 .py。",
                                           permission="workspace_exec",max_result_bytes=160000,**bound)
             tools["run_tests"] = ToolSpec("path",lambda path:self.execute(path,tests=True),
-                                         "在隔离快照中运行指定 Python unittest 文件，返回退出码和日志。",
+                                         "隔离运行 Python unittest 文件，返回退出码和日志。",
                                          permission="workspace_exec",max_result_bytes=160000,**bound)
         return tools
 

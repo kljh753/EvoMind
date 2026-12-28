@@ -1,6 +1,7 @@
 """在本机已授权会话内读取原始证据。来源号是稳定的 run 事件 ID。"""
 
 import json
+import re
 
 from evomind.core.retrieval import rank_text
 from evomind.core.semantic import configured_encoder
@@ -8,6 +9,19 @@ from evomind.storage.projects import PEERS
 from evomind.storage.values import cutoff
 from evomind.tools.spec import ToolSpec
 from .timeline import reading_hints
+
+
+def granted_through(store, session):
+    """The grant covers run IDs up to a fixed boundary, never subsequent turns."""
+    row = store.db.execute("""SELECT through_id FROM history_grants WHERE session=?
+        AND EXISTS (SELECT 1 FROM web_memory_settings WHERE id=1 AND mode IN ('review','auto'))""",
+        (session,)).fetchone()
+    return row[0] if row else 0
+
+
+def reusable_turn(row):
+    from .formation import TURN_ONLY
+    return not row["private_turn"] and not TURN_ONLY.match(row["user_text"].lstrip())
 
 
 def create_usable_turns(db):
@@ -183,10 +197,10 @@ class HistoryReader:
 
     def registry(self):
         return {
-            "search_history": ToolSpec("query", self.search, "搜获准原文。since/until 用带时区的 ISO 时间，start/end 标记片段。",
+            "search_history": ToolSpec("query", self.search, "搜获准原话。since/until 用带时区的 ISO 时间，start/end 标片段。",
                                        optional=("session", "since", "until")),
-            "read_context": ToolSpec("source", self.neighbors, "按来源号读原话及前后各一回合。"),
-            "read_session": ToolSpec("session", self.page, "按时序读获准会话，续页传 next_cursor。", optional=("cursor",)),
+            "read_context": ToolSpec("source", self.neighbors, "按来源号读原话及相邻回合。"),
+            "read_session": ToolSpec("session", self.page, "顺读获准会话，续传 next_cursor。", optional=("cursor",)),
         }
 
     def _constraint_parts(self, item):
@@ -267,7 +281,42 @@ class HistoryReader:
             return db.execute(sql, (*words,*args)), {}
         return self._read(select, search=True)
 
+    def _task_page(self, source):
+        from evomind.context.checkpoint import checkpoint_options
+
+        task = self.checkpoint
+        key = f"task-{task['id']}-v{task['version']}"
+        match = re.fullmatch(key + r"(?:@([0-9]{1,6}))?", source)
+        if not match:
+            return {"error":"source_unavailable", "items":[]}
+        start = int(match[1] or 0)
+        identity = task["id"], "notes", start
+        if identity in self.excerpts:
+            return {"items":[]}
+        current = checkpoint_options(self.store, self.session, task_id=task["id"])
+        if not current or current[0]["version"] != task["version"]:
+            return {"error":"source_unavailable", "items":[]}
+        text = json.dumps({k:task[k] for k in ("progress","blockers")}, ensure_ascii=False, separators=(",", ":"))
+        available = self.shared.remaining if self.shared else self.budget
+        end = min(len(text), start+1200)
+        # Notes share the historical byte allowance. They never count as a verified user quote.
+        while end > start:
+            page = dict(kind="task", items=[], text=text[start:end], start=start,
+                        next=f"{key}@{end}" if end<len(text) else None)
+            cost = len(json.dumps(page,ensure_ascii=False).encode())
+            if cost <= available:
+                if self.shared:
+                    self.shared.remaining -= cost
+                else:
+                    self.budget -= cost
+                self.excerpts.add(identity)
+                return page
+            end = start + (end-start)//2
+        return {"items":[], "omitted_for_budget":1}
+
     def neighbors(self, source):
+        if self.checkpoint and isinstance(source, str) and source.startswith("task-"):
+            return self._task_page(source)
         focus = self.checkpoint["source"] if self.checkpoint else None
         def select(db):
             anchor = number(source)
@@ -279,9 +328,8 @@ class HistoryReader:
                   SELECT MAX(source) FROM ids WHERE source<? UNION SELECT ? UNION
                   SELECT MIN(source) FROM ids WHERE source>?) ORDER BY source,role DESC""",
                               (ref[0],anchor,anchor,anchor))
-            if anchor == focus:
-                # Spend the shared allowance on the anchor before either neighboring turn.
-                rows = sorted(rows, key=lambda r: (r["source"] != anchor, r["role"] != "user"))
+            # Spend the shared allowance on the anchor before either neighboring turn.
+            rows = sorted(rows, key=lambda r: (r["source"] != anchor, r["role"] != "user"))
             return rows, {}
         return self._read(select, focus=focus)
 

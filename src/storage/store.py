@@ -335,8 +335,9 @@ class Store:
         for item in (*trace["trace"], *trace["history"]):
             request = item["call"]["request"]
             request["arguments"] = redact_arguments(request["arguments"])
-        run_id = self._append(session, "run", row["user_text"], result.text,
-                              trace=json.dumps(trace, ensure_ascii=False, separators=(",", ":")))
+        # Release the redacted nested copy before SQLite binds the complete UTF-8 trace.
+        trace = json.dumps(trace, ensure_ascii=False, separators=(",", ":"))
+        run_id = self._append(session, "run", row["user_text"], result.text, trace=trace)
         extraction = json.dumps({"status": "pending", "version": extraction_version}) if extraction_version else None
         self.db.execute("UPDATE turns SET run_id=?, memory_extraction=? WHERE session=? AND turn_id=?",
                         (run_id, extraction, session, turn_id))
@@ -452,6 +453,8 @@ class Store:
             json_extract(e.trace,'$.context.task_checkpoint.version') AS task_version,
             json_extract(e.trace,'$.context.work_origin') AS work_origin,
             json_extract(e.trace,'$.context.work_step') AS work_step,
+            json_extract(e.trace,'$.context.work_steps') AS work_steps,
+            json_extract(e.trace,'$.context.work_scope') AS work_scope,
             json_extract(e.trace,'$.context.private_turn') AS private_turn,"""
         rows = self.db.execute(f"""SELECT u.run_id,u.user_text,u.answer,{detail} COALESCE((
                 SELECT json_group_array(id) FROM ({TURN_MEMORY_IDS}) WHERE id IS NOT NULL),'[]') AS memory_ids

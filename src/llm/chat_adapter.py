@@ -77,7 +77,7 @@ class ChatAdapter:
                  input_token_limit: int = DEFAULT_INPUT_TOKEN_LIMIT,
                  prepare_payload: Callable[[dict], dict] | None = None,
                  dialogue_summary_sources: tuple[int | None, ...] = (), projection=None,
-                 preserve_users=False, outputs=None, work_evidence=""):
+                 preserve_users=False, outputs=None, work_evidence="", work_brief="", task_brief=""):
         self.complete = complete
         self.memory_evidence = memory_evidence
         self.session_evidence = session_evidence
@@ -101,6 +101,8 @@ class ChatAdapter:
         self.preserve_users = preserve_users
         self.outputs = outputs
         self.work_evidence = work_evidence
+        self.work_brief = work_brief
+        self.task_brief = task_brief
         self.delivered = 0
         self.budget_checks = []
         self.inspection_messages = []
@@ -131,6 +133,7 @@ class ChatAdapter:
         if self.memory_evidence:
             messages.append({"role": "user", "content": "以下是已确认的历史记录，可结合当前问题使用。"
                              "session、source_turn、id 仅用于追溯记忆出处，均不是项目或论文编号。\n" + self.memory_evidence})
+        task_index = len(messages)
         if self.task_evidence:
             messages.append({"role": "user", "content": self.task_evidence})
         if self.work_evidence:
@@ -173,6 +176,9 @@ class ChatAdapter:
                        limit=self.input_token_limit, summary_sources=self.dialogue_summary_sources,
                        preserve_users=self.preserve_users)
 
+        def crowded():
+            return budget["status"] == "blocked" or budget.get("omitted_answers") or budget["dropped_history_pairs"]
+
         outgoing, budget = fitted()
         if self.outputs and self.delivered:
             excess = self.outputs.pressure(budget, self.budget_checks[0]["estimated_input_tokens"],
@@ -181,9 +187,22 @@ class ChatAdapter:
                 previous = len(self.outputs.previews)
                 self.outputs.fold(payload["messages"], history, self.delivered, self.registry, excess)
                 if len(self.outputs.previews) > previous:
+                    if self.outputs.web_reader and not previous:
+                        # Public browsing only gets an ephemeral reader once a page is actually folded.
+                        self.registry["read_artifact"] = spec = self.outputs.web_reader
+                        self.batch_tools |= {"read_artifact"}
+                        payload["tools"] = [*payload["tools"], spec.declaration("read_artifact", legacy=self.legacy_tools)]
                     outgoing, budget = fitted()
+        brief_checkpoint = self.task_brief and crowded()
+        if brief_checkpoint:
+            payload["messages"][task_index] = {"role":"user", "content":self.task_brief}
+            outgoing, budget = fitted()
         if self.work_evidence:
-            if budget["status"] == "blocked" or budget.get("omitted_answers") or budget["dropped_history_pairs"]:
+            if crowded() and self.work_brief:
+                payload["messages"][dialogue_start-1] = {"role":"user", "content":self.work_brief}
+                outgoing, budget = fitted()
+                budget["brief_work"] = True
+            if crowded():
                 # Optional progress must not displace the user's recent exchanges.
                 dialogue_start -= 1
                 payload = {**payload, "messages":payload["messages"][:dialogue_start] +
@@ -192,6 +211,8 @@ class ChatAdapter:
                 outgoing, budget = fitted()
             else:
                 budget["working_state"] = True
+        if brief_checkpoint:
+            budget["brief_checkpoint"] = True
         if self.outputs and self.outputs.previews:
             budget["folded_tool_results"] = len(self.outputs.previews)
         payload = outgoing

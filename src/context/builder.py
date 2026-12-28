@@ -225,11 +225,15 @@ def session_context(store: Store, session: str, query: str, *, window: int = 4,
                      if history_summary else None)
             turns = [t for t in store.completed_turns(session, window, at=at, task=bool(continuation_id))
                      if not TURN_ONLY.match(t["user_text"].lstrip())]
-            if continuation_id and turns and not turns[0]["private_turn"]:
-                # Don't jump over a failed, excluded or pending turn to an older task.
-                last = store.db.execute("""SELECT run_id FROM turns WHERE session=? AND turn_id!=?
-                    ORDER BY rowid DESC LIMIT 1""", (session, continuation_id)).fetchone()
-                if last and turns[0]["run_id"] == last[0]:
+            if continuation_id and turns:
+                # An unavailable correction is a boundary for dialogue as well as for work pointers.
+                latest = store.db.execute("""SELECT run_id FROM turns WHERE session=? AND turn_id!=?
+                    ORDER BY rowid DESC LIMIT ?""", (session, continuation_id, len(turns)))
+                for i, (turn, row) in enumerate(zip(turns, latest)):
+                    if turn["private_turn"] or turn["run_id"] != row[0]:
+                        turns = turns[:i]
+                        break
+                if turns:
                     work_turn = {k:v for k,v in turns[0].items() if k not in ("user_text", "answer")}
             available = len(turns)
             for turn, question, answer in _dialogue(turns, dialogue_remaining, keep_latest_excerpt):
@@ -239,6 +243,8 @@ def session_context(store: Store, session: str, query: str, *, window: int = 4,
                 dialogue_memory_ids.append(tuple(json.loads(turn["memory_ids"])))
                 if grant:
                     summary_sources.append(turn["run_id"] if turn["run_id"] <= grant["through_id"] else None)
+            if work_turn:
+                work_turn["visible_sources"] = [r["run_id"] for r in turns[:len(pairs)]]
         if history_bytes is None:
             remaining = dialogue_remaining
     recent, lines = [], []
