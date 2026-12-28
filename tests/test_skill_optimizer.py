@@ -183,3 +183,111 @@ def test_gate_reports_help_and_harm_separately():
     assert report["status"] == "replay_quality_failed"
     assert report["paired"]["net_gain"] == 0 and not report["tokens_measured"]
     assert report["paired"]["regression_ids"] == ["b"]
+
+
+@pytest.mark.parametrize("question,results,signal", [
+    ("查看一份目录", [{}], None),
+    ("取回上次结果", [{}], None),
+    ("以后只按日期排序", [{}], "feedback"),
+    ("比较两个文件", [{}, {}], "workflow"),
+    ("读取资料", [{"error":"missing"}, {}], "recovery"),
+    ("读取资料", [{"error":"missing"}, {"error":"missing"}], "repeated_failure"),
+    ("读取资料", [{"exit_code":1}], "failure"),
+])
+def test_reflection_uses_observed_signals_before_request(tmp_path, question, results, signal):
+    with open_store(tmp_path/"traces.db") as store:
+        replies = iter(results)
+        tools = {"read_file":ToolSpec("path",lambda path:next(replies),"读取测试文件")}
+        actions = [call("read_file", path=str(i)) for i in range(len(results))]
+        for i, action in enumerate(actions):
+            action["choices"][0]["message"]["tool_calls"][0]["id"] = f"read-{i}"
+        seen = []
+        def model(p):
+            if getattr(p,"phase",None)=="skill_learning":
+                seen.append(json.loads(p["messages"][-1]["content"])["experience"]["signal"])
+                return proposal(p,"NOOP")
+            return actions.pop(0) if actions else reply("完整答复")
+        turn = run_turn(store,"s",question,model,turn_id="ask",task_tools=tools,learn_skills=True)
+        assert turn["result"]["text"]=="完整答复" and len(turn["result"]["history"])==len(results)
+        assert seen==([signal] if signal else [])
+        assert decision(store,"s","ask")["status"]==("noop" if signal else "skipped")
+        if not signal:
+            change_access(store,"s","grant")
+            run_turn(store,"s",f"复盘技能 #{turn['run_id']}",model,turn_id="prior",learn_skills=True)
+            assert seen==["explicit"]
+
+
+def test_anchored_edit_preserves_routing_rejects_rewrites_and_retries_from_active(tmp_path):
+    with open_store(tmp_path/"versions.db") as store:
+        ask(store,"start",lambda p:proposal(p,steps="核对文号\n清点\n核对文号"))
+        first, = library(store)
+        mid = first["id"]
+        ref = dict(id=mid,version=1)
+        change_skill(store,"s",dict(action="enable",**ref))
+
+        def update(key, old, new):
+            def review(p):
+                parent, = json.loads(p["messages"][-1]["content"])["methods"]
+                assert parent["version"] == 1
+                if key in ("duplicate","repair"):
+                    assert "user_rejected" in parent["recent_checks"]
+                return reply(json.dumps(dict(operation="UPDATE",parents=[ref],reason="补充核验",
+                    source=json.loads(p["messages"][-1]["content"])["experience"]["source"],
+                    edit={"old":old,"new":new}, terms="扩大匹配", name="改名")))
+            ask(store,key,review,skill=mid)
+            return decision(store,"s",key)["status"]
+
+        assert update("missing","未找到","插入")=="rejected"
+        assert update("ambiguous","核对文号","删除")=="rejected"
+        assert update("over","清点","长"*161)=="rejected"
+        assert update("lines","清点","清点\n改写")=="rejected"
+        ask(store,"rewrite",lambda p:proposal(p,"UPDATE",[ref],steps="重写\n所有步骤"),skill=mid)
+        assert decision(store,"s","rewrite")["status"]=="rejected"
+        assert update("local","清点","清点库存")=="candidate"
+        change_skill(store,"s",dict(action="reject",id=mid,version=2))
+        assert update("duplicate","清点","清点库存")=="rejected"
+        assert update("repair","清点","清点总数")=="candidate"
+        latest, = library(store)
+        assert latest["version"]==3 and latest["active_version"]==1
+        assert latest["steps"]=="核对文号\n清点总数\n核对文号"
+        for k in ("name","terms","tools"):
+            assert latest[k]==first[k]
+        assert latest["metadata"]["parents"]==[ref]
+        assert not latest["metadata"].get("verification")
+        assert latest["versions"][1]["metadata"]["review"]=="rejected"
+        change_skill(store,"s",dict(action="restore",id=mid,version=3,target=2))
+        restored, = library(store)
+        assert restored["active_version"]==1 and restored["state"]=="candidate"
+        assert restored["metadata"]["restored_from"]==2 and "review" not in restored["metadata"]
+
+
+def test_skip_ranking_when_no_other_parents_exist(tmp_path,monkeypatch):
+    with open_store(tmp_path/"rank.db") as store:
+        def unexpected(*args):
+            pytest.fail("empty or fully loaded parent menu was ranked again")
+        monkeypatch.setattr("evomind.skills.optimizer.rank_text",unexpected)
+        ask(store,"create",proposal)
+        mid = library(store)[0]["id"]
+        change_skill(store,"s",dict(action="enable",id=mid,version=1))
+        def review(payload):
+            parent, = json.loads(payload["messages"][-1]["content"])["methods"]
+            assert parent["id"]==mid
+            return proposal(payload,"NOOP")
+        ask(store,"loaded",review,skill=mid)
+        assert decision(store,"s","loaded")["status"]=="noop"
+
+
+def test_routine_turn_skips_trace_reload_and_duplicate_submission(tmp_path,monkeypatch):
+    path = tmp_path/"skip.db"
+    with open_store(path) as store:
+        monkeypatch.setattr("evomind.skills.optimizer._trace",lambda *_:pytest.fail("unexpected reflection"))
+        replies = iter([call("read_file",path="example.txt"),reply("已查收")])
+        tools = {"read_file":ToolSpec("path",lambda path:{"text":"example"},"只读")}
+        turn = run_turn(store,"s","取回上次结果",lambda _:next(replies),
+                        turn_id="one",learn_skills=True,task_tools=tools)
+        assert turn["result"]["text"]=="已查收"
+    with open_store(path) as store:
+        again = run_turn(store,"s","取回上次结果",pytest.fail,turn_id="one",learn_skills=True)
+        assert again["run_id"]==turn["run_id"]
+        receipt, = store.db.execute("SELECT source,status,request_sha256 FROM skill_decisions")
+        assert tuple(receipt)==(turn["run_id"],"skipped",None)

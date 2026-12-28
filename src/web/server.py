@@ -237,7 +237,7 @@ def serve(args, complete=None):
                     if url.path == "/api/sessions":
                         return self.respond(200,session_list(store, query.get("q",[""])[0][:150]))
                     if url.path == "/api/skills":
-                        return self.respond(200,library(store, session))
+                        return self.respond(200,library(store, session, summary=query.get("summary")==["1"]))
                     if url.path == "/api/settings":
                         ledger = budget_status(store)
                         return self.respond(200,dict(mode=mode, model=MODEL if args.deepseek else None,

@@ -149,7 +149,11 @@ function entry(item) {
       if(item.learning.method){
         const a=node("a","审核复盘候选 · v"+item.learning.version);
         a.href=to("/skills",{skill:item.learning.method});bar.append(a);
-      }else card.append(node("small",({noop:"本次复盘未发现可复用的新方法。",failed:"技能复盘未完成。",rejected:"复盘结果未通过来源或版本检查。"}[item.learning.status])));
+      }else{
+        const status={skipped:"单次常规读取，已跳过技能复盘。",noop:"本次复盘未发现可复用的新方法。",
+          failed:"技能复盘未完成。",rejected:"复盘未通过来源、版本或局部修改检查。"}[item.learning.status];
+        if(status)card.append(node("small",status));
+      }
     }
     if(item.context?.skill_candidate){
       const link=node("a","审核或查看技能");link.href=to("/skills",{skill:item.context.skill_candidate.id});bar.append(link);

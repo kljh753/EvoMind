@@ -81,6 +81,8 @@ def test_chat_skill_menu_distinguishes_loading_execution_and_negative_control():
     report = evaluate(path.read_bytes(), runtime=True)["runtime"]
     assert report["scripted"] and report["paired"]["total"] == 6
     assert report["paired"]["both_passed"] == 6 and report["paired"]["net_gain"] == 0
+    assert report["reads"] == dict(offered_not_read=["paper-only"], missed_reads=[], false_reads=[],
+                                    gains_after_read=[], regressions_after_read=[])
     assert not any(r["offered"] or r["loaded"] for r in report["base"])
     rows = {r["id"]: r for r in report["candidate"]}
     assert rows["new-project"]["sequence_after_load"]

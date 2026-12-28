@@ -98,6 +98,7 @@ def _runtime_transfer(data):
                                            if step["call"]["request"]["name"] != "read_skill"]
                     passed = all(score(case, task_run).values())
                 rows.append(dict(id=key, passed=passed, offered=offered, loaded=loaded, tools=tools,
+                                 should_load=not paper_only,
                                  sequence_after_load=loaded and tools == ["read_skill", "get_project", "get_paper"]
                                  and passed, requests=len(ctx["input_budget"]),
                                  estimated_input=sum(b["estimated_input_tokens"] for b in ctx["input_budget"])))
@@ -105,7 +106,15 @@ def _runtime_transfer(data):
                          sequence_after_load=sum(r["sequence_after_load"] for r in rows),
                          requests=sum(r["requests"] for r in rows), tools=sum(len(r["tools"]) for r in rows),
                          estimated_input=sum(r["estimated_input"] for r in rows)) for name, rows in arms.items()}
-    return {**arms, "paired": compare_cases(arms["base"], arms["candidate"]), "totals": totals, "scripted": True}
+    # Attribute an observed gain only when that same task has a successful read receipt.
+    gains = compare_cases(arms["base"], arms["candidate"])
+    loaded = {r["id"] for r in arms["candidate"] if r["loaded"]}
+    counts = dict(offered_not_read=[r["id"] for r in arms["candidate"] if r["offered"] and not r["loaded"]],
+                  missed_reads=[r["id"] for r in arms["candidate"] if r["should_load"] and not r["loaded"]],
+                  false_reads=[r["id"] for r in arms["candidate"] if not r["should_load"] and r["loaded"]],
+                  gains_after_read=[key for key in gains["benefit_ids"] if key in loaded],
+                  regressions_after_read=[key for key in gains["regression_ids"] if key in loaded])
+    return {**arms, "paired": gains, "reads": counts, "totals": totals, "scripted": True}
 
 
 def evaluate(raw, *, runtime=False):
@@ -155,6 +164,7 @@ def main():
     if args.runtime:
         print("scripted runtime", json.dumps(report["runtime"]["paired"], ensure_ascii=False))
         print("scripted totals", json.dumps(report["runtime"]["totals"]))
+        print("scripted read receipts", json.dumps(report["runtime"]["reads"]))
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

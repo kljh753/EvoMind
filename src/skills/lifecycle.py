@@ -26,7 +26,7 @@ def bind(store, session, mid):
 
 def method_rows(store, session=None, *, active=False):
     version = "c.active_version" if active else "m.version"
-    return store.db.execute(f"""SELECT m.id,m.source,v.version,m.state,v.name,v.terms,v.steps,v.tools,
+    return store.db.execute(f"""SELECT m.id,m.source,v.version,m.version AS head_version,m.state,v.name,v.terms,v.steps,v.tools,
         c.scope,c.active_version,c.locked,v.metadata,e.session,COALESCE(e.time,i.imported_at) AS created,
         CASE WHEN i.method IS NULL THEN 'run'
              WHEN json_extract(v.metadata,'$.origin')='builtin' THEN 'builtin' ELSE 'imported' END AS origin
@@ -72,6 +72,9 @@ def set_state(store, row, action):
         store.db.execute("UPDATE method_controls SET active_version=? WHERE method=?", (row["version"], mid))
         state = "enabled"
     elif action == "reject":
+        # The head may move on to a new candidate. Keep the decision on this version.
+        store.db.execute("""UPDATE method_versions SET metadata=json_set(metadata,'$.review','rejected')
+            WHERE method=? AND version=?""", (mid, row["version"]))
         state = "rejected"
     else:
         store.db.execute("UPDATE method_controls SET active_version=NULL WHERE method=?", (mid,))

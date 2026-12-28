@@ -218,7 +218,7 @@ def add_local_commands(commands):
             item.add_argument("--run",type=int,required=True)
             item.add_argument("--note",required=True)
         if name=="validate":
-            item.add_argument("--suite",type=Path,required=True)
+            item.add_argument("--suite",type=Path,required=True,help="内容题目数组，或含 split 和四组 cases 的独立题集")
             transport = item.add_mutually_exclusive_group(required=True)
             transport.add_argument("--replay",type=Path)
             transport.add_argument("--deepseek",action="store_true")

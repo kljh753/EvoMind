@@ -549,7 +549,12 @@ def run_turn(store: Store, session: str, text: str, complete: Callable[[dict], d
             with store.write_transaction():
                 if pending_action is not None:
                     store.append_turn_event(session, turn_id, "model_action", pending_action, access_revision=revision)
-                store.record_turn_result(session, turn_id, result, extraction_version=version if should_extract else None)
+                source = store.record_turn_result(session, turn_id, result, extraction_version=version if should_extract else None)
+                review = None
+                if allow_learning and result.history and result.stop_reason in (
+                        "final_answer","tool_budget_exhausted","context_budget_exhausted","call_id_mismatch"):
+                    from evomind.skills.optimizer import review_signal
+                    review = review_signal(store, session, turn_id, source, text, result)
             pending_action = None
         finally:
             if pending_action is not None:  # Interrupted dispatch or rolled-back answer. Keep the audit event.
@@ -566,8 +571,8 @@ def run_turn(store: Store, session: str, text: str, complete: Callable[[dict], d
             bases = bind_versions(store, extraction, version_snapshot, permitted, signal=signal)
             store.finish_extraction(session, turn_id, {"version": version, "scope": memory_scope, **extraction},
                                     auto_write=auto_memory, revision=permission_revision, bases=bases)
-        if allow_learning and result.history and result.stop_reason in (
-                "final_answer","tool_budget_exhausted","context_budget_exhausted","call_id_mismatch"):
+        del result
+        if review:
             from evomind.skills.optimizer import reflect
-            reflect(store,session,turn_id,store.turn(session,turn_id)["run_id"],send)
+            reflect(store,session,turn_id,source,send,signal=review)
     return store.turn(session, turn_id)

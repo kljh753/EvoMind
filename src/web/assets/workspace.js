@@ -107,6 +107,7 @@ function skillVersionHistory(row, changeRow){
     const meta=version.metadata || {};
     card.id=`skill-${row.id}-version-${version.version}`;
     card.append(node("h3",`v${version.version} · ${version.name}`),node("small",meta.validation || "待独立验证"));
+    if(meta.review==="rejected")card.append(node("small","此版本已被人工拒绝。"));
     if(meta.restored_from){
       card.append(link(`恢复自 v${meta.restored_from}`,`#skill-${row.id}-version-${meta.restored_from}`));
     }
@@ -167,15 +168,37 @@ async function skillScreen(rows){
     if(row.active_version && row.active_version!==row.version)p.append(node("p","日常任务仍使用 v"+row.active_version+"。"));
     if(row.active_version){
       const current=row.versions.find(v=>v.version===row.active_version);
-      p.append(node("small",current?.metadata.verification?"已验证版本在用":"人工批准试用 · 尚未通过独立验证"));
+      p.append(node("small",current?.metadata.verification?"在用版本 · "+current.metadata.validation:"人工批准试用 · 尚未通过独立验证"));
     }
     if(row.checks?.length){
       const tests=node("details");tests.append(node("summary","独立验证记录 · "+row.checks.length));
       for(const check of row.checks){
         const r=check.result;
+        if(check.status==="incomplete"){
+          tests.append(node("p","v"+check.version+" · 验证未完成，未取得完整回执"));
+          continue;
+        }
+        const outcome={passed:"通过",routing_failed:"技能匹配未通过",baseline_failed:"旧版未通过保持题",
+          cost_failed:"开销增加",quality_failed:"答题未通过",no_gain:"未观察到收益",
+          unsafe_or_incomplete:"不安全或未完成"}[check.status.replace(/^replay_/,"")] || check.status;
         tests.append(node("p","v"+check.version+" · "+(r.model==="offline"?"离线回放":"模型实测")+
-          " · 对照 "+r.passed.base+"/"+r.tasks+" · 候选 "+r.passed.candidate+"/"+r.tasks+" · "+check.status));
-        tests.append(node("small","请求 "+r.calls.base+" / "+r.calls.candidate+" · Token "+r.tokens.base+" / "+r.tokens.candidate));
+          " · 对照 "+r.passed.base+"/"+r.tasks+" · 候选 "+r.passed.candidate+"/"+r.tasks+" · "+outcome));
+        const tokens=r.tokens_measured || r.tokens.base || r.tokens.candidate
+          ? (r.tokens_measured?"Token ":"模拟 Token ")+r.tokens.base+" / "+r.tokens.candidate : "Token 未计量";
+        tests.append(node("small","请求 "+r.calls.base+" / "+r.calls.candidate+
+          " · 工具 "+r.tools.base+" / "+r.tools.candidate+" · "+tokens));
+        if(r.paired)tests.append(node("p","新增成功 "+r.paired.benefit+" · 退化 "+r.paired.regression+
+          (r.paired.regression?"（"+r.paired.regression_ids.join("、")+"）":"")+" · 开销上升 "+(r.resource_increases?.length||0)));
+        if(r.routing){
+          for(const [key,label] of Object.entries({misses:"漏推荐",false_triggers:"误推荐",not_delivered:"未送达",displaced:"挤出其他技能"})){
+            if(r.routing[key]?.length)tests.append(node("p",label+"题号　"+r.routing[key].join("、")));
+          }
+          tests.append(node("small",(r.split==="test"?"最终测试":"分组验证")+" · 排名第一时提供正文，主动读取见实际任务记录"));
+          for(const [key,label] of Object.entries({retain:"保持",repair:"修复",transfer:"迁移",near_miss:"相似负例"})){
+            const g=r.routing.candidate.groups[key];
+            tests.append(node("p",label+"（"+g.total+" 题） · 推荐 "+g.offered+" · 送达 "+g.delivered+" · 答对 "+g.correct));
+          }
+        }else tests.append(node("small","仅验证技能正文，未评估推荐与读取。"));
       }
       p.append(tests);
     }
@@ -289,7 +312,7 @@ function settingsScreen(s){
   m.append(node("p","DeepSeek 密钥由本机服务读取。启动环境可通过 DEEPSEEK_API_KEY 配置。","hint"));
   if(s.model)m.append(action(s.model_enabled?"暂停模型连接":"恢复模型连接",()=>change("/api/model",{action:s.model_enabled?"pause":"resume"})));
   const tools=panel("任务工具");
-  tools.append(node("p",s.learn_skills?"已开启工具轨迹复盘，每轮最多追加一次候选判断。":"技能自主复盘已关闭，启动时可通过 --learn-skills 开启。"));
+  tools.append(node("p",s.learn_skills?"已开启工具轨迹复盘，常规单次读取可跳过，每轮最多追加一次候选判断。":"技能自主复盘已关闭，启动时可通过 --learn-skills 开启。"));
   const scopes=s.tool_scopes || [];
   if(scopes.includes("work"))tools.append(node("p","专用任务目录已授权创建和精确编辑。"+
     (s.sandbox_enabled?"可在 WASI 只读快照运行 Python 和 unittest。":"Python 执行未开启。")));
@@ -329,7 +352,7 @@ function settingsScreen(s){
   const gone=panel("已移出的会话",s.removed.length?"":"列表为空。");for(const r of s.removed)gone.append(action("恢复 "+r.title,()=>change("/api/session",{session:r.session,action:"restore"})));
 }
 async function refresh(){
-  const data=await api(url("/api/"+endpoint));pane.replaceChildren();
+  const data=await api(url("/api/"+endpoint,page==="skills"?{summary:"1"}:{}));pane.replaceChildren();
   if(page==="skills")await skillScreen(data);else settingsScreen(data);
 }
 workspaceSidebar.load().then(state=>{session=state.session;return refresh();}).catch(e=>el("notice").textContent=e.message);

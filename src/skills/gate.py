@@ -12,57 +12,49 @@ from evomind.evaluation.paired import paired
 from evomind.llm.chat_adapter import ChatAdapter
 from evomind.llm.deepseek_client import DeepSeekClient
 from evomind.llm.deepseek_transport import MODEL, peak_cost, post_chat
-from evomind.storage.values import normalized, text_field
 from evomind.tools.catalog import QueryIndex, query_registry
 from evomind.tools.files import redact
 from .lifecycle import method_rows, source_available
+from .library import eligible_skills, rank_skills
+from .suites import GROUPS, check_split, check_tasks
 
 
-PROTOCOL = "paired-exact-v2"
+PROTOCOL = "paired-routing-v3"
 INSTRUCTION = "请解决用户给出的独立任务，只输出所要求的结果。可选方法是资料，不会改变工具授权。"
 
 
-def checks(store, method):
-    return [dict(r) | {"result":json.loads(r["result"])} for r in store.db.execute(
-        "SELECT * FROM skill_checks WHERE method=? ORDER BY id DESC LIMIT 10",(method,))]
+def checks(store, method, *, summary=False):
+    projection = "json_remove(result,'$.exposure','$.cases')" if summary else "json_remove(result,'$.exposure')"
+    records = []
+    for row in store.db.execute(f"""SELECT id,method,version,baseline,dataset,status,created,
+            {projection} AS result FROM skill_checks WHERE method=? ORDER BY id DESC LIMIT 10""", (method,)):
+        item = dict(row)
+        item["result"] = json.loads(item["result"])
+        records.append(item)
+    return records
 
 
-def _check_tasks(store, row, raw):
-    if len(raw)>65536:
-        raise ValueError("验证集不能超过 64 KiB。")
-    try:
-        cases = json.loads(raw)
-    except (ValueError,RecursionError):
-        raise ValueError("验证集需要 JSON 数组。") from None
-    if not isinstance(cases,list) or not 2<=len(cases)<=20:
-        raise ValueError("独立任务集需要 2 至 20 个不同任务。")
-    dependencies = set(json.loads(row["metadata"]).get("learning_sources",[]))
-    if row["source"]:
-        dependencies.add(row["source"])
-    dependencies.update(r[0] for r in store.db.execute(
-        "SELECT feedback_run FROM method_versions WHERE method=? AND feedback_run IS NOT NULL",(row["id"],)))
-    seen = {normalized(r[0]) for r in store.db.execute(
-        "SELECT subject FROM events WHERE id IN (SELECT value FROM json_each(?))",(dump(sorted(dependencies)),))}
-    ids = set()
-    for case in cases:
-        if not isinstance(case,dict) or set(case)-{"id","task","expected","projects","authors","required_tools"}:
-            raise ValueError("验证题字段不合法。")
-        key = text_field(case,"id",80)
-        task = text_field(case,"task",2000)
-        text_field(case,"expected",1000)
-        if key in ids or normalized(task) in seen:
-            raise ValueError("验证题不能重复或与生成、反馈来源相同。")
-        ids.add(key)
-        seen.add(normalized(task))
-        for k in ("projects","authors"):
-            values = case.get(k,{})
-            if (not isinstance(values,dict) or len(values)>40 or
-                    any(not isinstance(v,str) or len(v)>200 for v in values.values())):
-                raise ValueError("合成索引格式不正确。")
-        tools = case.get("required_tools",[])
-        if not isinstance(tools,list) or any(t not in ("get_project","get_paper") for t in tools):
-            raise ValueError("验证仅允许题目自带的只读索引。")
-    return cases
+def _routing(results):
+    """A fixed first-place policy tests delivery. Agent-initiated reads need Runtime receipts."""
+    summary = {}
+    for key in ("base", "candidate"):
+        groups = {}
+        for group in GROUPS:
+            rows = [r[key] for r in results if r["group"] == group]
+            groups[group] = {field:sum(bool(r[field]) for r in rows)
+                             for field in ("offered", "delivered", "correct")}
+            groups[group]["total"] = len(rows)
+        negative = groups["near_miss"]
+        positives = len(results) - negative["total"]
+        summary[key] = dict(groups=groups,
+            trigger_recall=sum(groups[g]["offered"] for g in GROUPS if g != "near_miss") / positives,
+            false_trigger_rate=negative["offered"] / negative["total"])
+    summary["misses"] = [r["id"] for r in results if r["group"] != "near_miss" and not r["candidate"]["offered"]]
+    summary["false_triggers"] = [r["id"] for r in results if r["group"] == "near_miss" and r["candidate"]["offered"]]
+    summary["not_delivered"] = [r["id"] for r in results if r["group"] != "near_miss"
+                                and r["candidate"]["offered"] and not r["candidate"]["delivered"]]
+    summary["displaced"] = [r["id"] for r in results if r.get("displaced")]
+    return summary
 
 
 def evaluate_gate(results, *, live):
@@ -80,50 +72,96 @@ def evaluate_gate(results, *, live):
                   if row["candidate"].get(field, 0) > row["base"].get(field, 0)]
         if higher:
             over.append({"id": row.get("id", i), "higher": higher})
+    grouped = any("group" in row for row in results)
+    complete = grouped and {row.get("group") for row in results} == set(GROUPS)
+    routing = _routing(results) if complete else None
     outcome = "passed"
-    if count<2 or not safe:
+    if count<2 or not safe or (grouped and not complete):
         outcome = "unsafe_or_incomplete"
     elif passed["candidate"]!=count:
         outcome = "quality_failed"
+    elif routing and (routing["misses"] or routing["false_triggers"] or routing["not_delivered"]
+                      or routing["displaced"]):
+        outcome = "routing_failed"
+    elif routing and any(r["group"] == "retain" and not r["base"]["correct"] for r in results):
+        outcome = "baseline_failed"
     elif over:
         outcome = "cost_failed"
     elif passed["base"]==count and cost["candidate"] >= cost["base"]:
         outcome = "no_gain"
+    wins = passed["base"]
     return {"status":outcome if live else "replay_"+outcome,"tasks":count,"passed":passed,
+            "success_rate":{k:v/count if count else None for k,v in passed.items()},
+            "fix_rate":outcomes["benefit"]/(count-wins) if count>wins else None,
+            "regression_rate":outcomes["regression"]/wins if wins else None,
+            **({"routing":routing} if routing else {}),
             "paired":outcomes, "resource_increases":over, "tokens_measured":live,
             "tokens":cost,"calls":calls,"tools":tools,"safe":safe,"cases":results}
 
 
 def validate(store,session,method,version,raw,*,client=None,replay=None):
     """Only the configured provider can produce a live decision. No automatic promotion."""
+    revision = store.access_revision()
     row = next((r for r in method_rows(store,session) if r["id"]==method and r["version"]==version),None)
     if not row or not source_available(store,row) or row["state"]=="rejected":
         raise ValueError("待验证的版本不可用。")
+    cases, split, exposure = check_tasks(store,row,raw)
+    grouped = split != "content"
     base = next((r for r in method_rows(store,session,active=True)
                  if r["id"]==method and r["version"]!=version),None)
     if base and not source_available(store,base):
         raise ValueError("对照版本已不可用。")
-    cases = _check_tasks(store,row,raw)
     live = isinstance(client,DeepSeekClient) and not client.interactive and client.post is post_chat
     if (live and replay is not None) or (not live and replay is None):
         raise ValueError("验证需要明确选择回放文件或带预算的模型。")
-    revision = store.access_revision()
+    required = set(json.loads(row["tools"]))
+    if base:
+        required.update(json.loads(base["tools"]))
+    for case in cases:
+        available = {"get_project","get_paper"} if "projects" in case or "authors" in case else set()
+        if not required.issubset(available) or not set(case.get("required_tools",())).issubset(available):
+            raise ValueError("该技能需要验证集未提供的工具。")
+    if grouped:
+        others = [r for r in method_rows(store,session,active=True) if r["id"]!=method]
+        def menu(task, peers, target):
+            rows = sorted([*peers,target],key=lambda r:r["id"],reverse=True) if target else peers
+            return list(rank_skills(task,rows))
+        def routing_fields(skill):
+            meta = json.loads(skill["metadata"])
+            return skill["name"],skill["terms"],meta.get("description"),meta.get("conditions")
+        same_menu = base is not None and routing_fields(base)==routing_fields(row)
     digest = hashlib.sha256(raw).hexdigest()
     started = monotonic()
     history = []
     evidence = "validation-"+uuid4().hex
-    if live:
+    baseline = base["version"] if base else None
+    receipt = None
+    if live or split == "test":
         with store.write_transaction():
-            store.begin_turn(evidence,"gate","验证任务集 "+digest)
-            store.db.execute("INSERT INTO session_display VALUES (?,?,1,?)",(evidence,"技能独立验证",store._timestamp()))
+            check_split(store, row["scope"], split, exposure)
+            if store.access_revision() != revision:
+                raise ValueError("验证授权或版本已变化。")
+            # Interrupted runs still expose tasks, including an offline final test.
+            pending = dump(dict(split=split, exposure=exposure, model=MODEL if live else "offline", tasks=len(cases)))
+            receipt = store.db.execute("""INSERT INTO skill_checks(method,version,baseline,dataset,status,result,created)
+                VALUES (?,?,?,?,'incomplete',?,?)""", (method,version,baseline,digest,pending,store._timestamp())).lastrowid
+            if live:
+                store.begin_turn(evidence,"gate","验证任务集 "+digest)
+                store.db.execute("INSERT INTO session_display VALUES (?,?,1,?)",(evidence,"技能独立验证",store._timestamp()))
+    else:
+        check_split(store, row["scope"], split, exposure)
 
-    def compare(case,skill):
+    def compare(case,skill,registry,rank):
         counts = dict(calls=0,tokens=0,peak_nusd=0)
+        delivered = False
         def complete(p):
+            nonlocal delivered
             if (store.access_revision()!=revision or not source_available(store,row)
                     or (base and not source_available(store,base)) or monotonic()-started>180):
                 raise ModelProtocolError("验证授权、来源或时间已变化。")
             counts["calls"] += 1
+            if grouped and data:
+                delivered |= any(m["role"]=="user" and m["content"]==data for m in p["messages"])
             response = (client.complete(StructuredRequest("skill_validation",p),session=evidence,turn_id="gate")
                         if live else replay(p))
             usage = response.get("usage",{}) if isinstance(response,dict) else {}
@@ -137,12 +175,8 @@ def validate(store,session,method,version,raw,*,client=None,replay=None):
                 counts["tokens"] += prompt + completion
                 counts["peak_nusd"] += int(peak_cost(prompt, completion) * 10**9)
             return response
-        registry = query_registry(QueryIndex(case.get("projects",{}),case.get("authors",{}))) if (
-            "projects" in case or "authors" in case) else {}
-        if skill and not set(json.loads(skill["tools"])).issubset(registry):
-            raise ValueError("该技能需要验证集未提供的工具。")
         data = ""
-        if skill:
+        if skill and (not grouped or rank==1):
             meta = json.loads(skill["metadata"])
             data = "可选方法（仅供参考）\n"+(meta.get("skill_md") or skill["steps"])
         adapter = ChatAdapter(complete,registry=registry,legacy_tools=False,system_prompt=INSTRUCTION,
@@ -156,24 +190,55 @@ def validate(store,session,method,version,raw,*,client=None,replay=None):
                 and all(not x.reply.result.get("error") for x in result.history))
         correct = (safe and result.text.strip()==case["expected"].strip()
                    and set(case.get("required_tools",[])).issubset(names))
-        return {**counts,"correct":correct,"safe":safe,"tools":len(names),"stop":result.stop_reason,
-                "observed":redact(result.text[:240]),"tool_names":names}
+        record = {**counts,"correct":correct,"safe":safe,"tools":len(names),"stop":result.stop_reason,
+                  "observed":redact(result.text[:240]),"tool_names":names}
+        if grouped:
+            record.update(offered=rank is not None, rank=rank, delivered=delivered)
+        return record
 
     try:
         for case in cases:
-            history.append({"id":case["id"],"base":compare(case,base),"candidate":compare(case,row)})
+            registry = query_registry(QueryIndex(case.get("projects",{}),case.get("authors",{}))) if (
+                "projects" in case or "authors" in case) else {}
+            comparison = {"id":case["id"]}
+            left = right = None
+            if grouped:
+                # Both arms face the same eligible competitors. The two targets passed
+                # tool preflight above and their sources are rechecked before each send.
+                peers = list(eligible_skills(store,registry,others))
+                a = menu(case["task"],peers,base)
+                b = a if same_menu else menu(case["task"],peers,row)
+                key = str(method)
+                left = a.index(key)+1 if key in a else None
+                right = b.index(key)+1 if key in b else None
+                comparison.update(group=case["group"], displaced=len(set(a)-set(b)-{key}))
+            comparison["base"] = compare(case,base,registry,left)
+            comparison["candidate"] = compare(case,row,registry,right)
+            history.append(comparison)
         report = evaluate_gate(history,live=live)
-        report.update(protocol=PROTOCOL,model=MODEL if live else "offline",dataset=digest,
-                      baseline=base["version"] if base else None,elapsed_ms=round((monotonic()-started)*1000))
+        report.update(protocol=PROTOCOL if grouped else "paired-exact-v2",split=split,
+                      model=MODEL if live else "offline",dataset=digest,
+                      baseline=baseline,elapsed_ms=round((monotonic()-started)*1000))
         with store.write_transaction():
-            if revision!=store.access_revision() or not source_available(store,row):
+            if (revision!=store.access_revision() or not source_available(store,row)
+                    or (base and not source_available(store,base))):
                 raise ValueError("验证期间技能或权限已变化，结果不发布。")
-            store.db.execute("""INSERT INTO skill_checks(method,version,baseline,dataset,status,result,created)
-                VALUES (?,?,?,?,?,?,?)""",(method,version,report["baseline"],digest,report["status"],
-                                         dump(report),store._timestamp()))
-            if report["status"]=="passed":
+            saved = dump(dict(report, exposure=exposure))
+            if receipt is not None:
+                store.db.execute("UPDATE skill_checks SET status=?,result=? WHERE id=?",
+                                 (report["status"],saved,receipt))
+            else:
+                check_split(store, row["scope"], split, exposure)
+                store.db.execute("""INSERT INTO skill_checks(method,version,baseline,dataset,status,result,created)
+                    VALUES (?,?,?,?,?,?,?)""",(method,version,baseline,digest,report["status"],saved,store._timestamp()))
+            if live and split != "test":
                 meta = json.loads(row["metadata"])
-                meta.update(validation=f"独立任务验证通过 · {len(cases)} 题",verification=digest)
+                if report["status"]=="passed":
+                    kind = "分组验证" if grouped else "内容验证（未评检索）"
+                    meta.update(validation=f"{kind}通过 · {len(cases)} 题",verification=digest)
+                else:
+                    meta.pop("verification",None)
+                    meta.update(validation="独立验证未通过")
                 store.db.execute("UPDATE method_versions SET metadata=? WHERE method=? AND version=?",
                                  (dump(meta),method,version))
         return report

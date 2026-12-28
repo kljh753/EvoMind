@@ -176,8 +176,10 @@ python benchmarks/run_longmemeval.py --root private/longmemeval --split full --r
 ![技能管理器、检索器与优化器如何共享技能库和执行证据](docs/images/skill-learning.png)
 
 1. **导入与加载。** 支持 [Agent Skills](https://agentskills.io/specification) 的文本子集，可预览 `SKILL.md`、ZIP 或目录。先匹配名称与描述，按需读取正文和资源。[导入脚本](src/skills/packages.py)只作为文本资料，不自动执行。
-2. **自主复盘。** 开启 `--learn-skills` 后，[复盘器](src/skills/optimizer.py)可以额外调用模型，根据获准的工具轨迹、结果和反馈，提出创建、修改、合并或保持原状的建议。
-3. **验证与回退。** [独立验证](src/skills/gate.py)逐题对照候选与当前版本或无技能基线，分别统计新增成功和退化。真实验证要求每题的请求、工具调用、Token 和峰价估算费用均不增加。回放通过不会获得真实验证标记。启用需人工确认，恢复旧版会生成新的待审候选。
+2. **自主复盘。** 开启 `--learn-skills` 后，[复盘器](src/skills/optimizer.py)跳过常规的单次读取，对用户纠正、多步操作和失败恢复等轨迹最多追加一次模型判断。模型可创建、局部修订、合并技能或放弃修改。修订沿用运行版本的匹配条件和工具范围，拒绝候选后仍可从原版本继续改进。
+3. **验证与回退。** [独立验证](src/skills/gate.py)逐题对照候选与运行版本或无技能基线。分组题集覆盖能力保持、错误修复、未见任务和相似负例。验证器只在被测技能排名第一时提供正文，记录推荐、送达与答题结果。日常任务中，模型自主选择读取的行为由 `read_skill` 回执单独记录。候选必须全对，逐题请求数、工具数、Token 和峰价估算费用均不能增加。启用需人工确认，恢复旧版会生成新的待审候选。
+
+运行 `python benchmarks/run_skill_replay.py` 可离线复现复盘筛选、步骤修订和误推荐反例。加 `--content-only` 可对照仅检查技能正文的结果。脚本使用临时库和预设回复，不能证明真实模型的泛化收益。CLI 的 `skill validate` 兼容原有正文验证数组，分组格式及来源隔离规则见[题集校验](src/skills/suites.py)和[可执行样例](tests/test_skill_gate.py)。回放不会授予真实验证标记。
 
 ![技能从任务经验生成候选、独立评估、启用与回退的演化流程](docs/images/skill-evolution-loop.png)
 

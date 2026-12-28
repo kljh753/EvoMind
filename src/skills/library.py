@@ -118,12 +118,12 @@ def _version_history(store, method):
     return versions
 
 
-def library(store, session=None):
+def library(store, session=None, *, summary=False):
     from .gate import checks
     items = [
         {**dict(row), "metadata": json.loads(row["metadata"]),
          "versions": _version_history(store, row["id"]),
-         "available": source_available(store, row), "checks":checks(store,row["id"])}
+         "available": source_available(store, row), "checks":checks(store,row["id"],summary=summary)}
         for row in method_rows(store, session)
     ]
     usage = _uses_by_method(store, (item["id"] for item in items))
@@ -338,6 +338,7 @@ def change_skill(store, session, body):
                 prior = json.loads(old["metadata"])
                 metadata = dict(prior)
                 metadata.pop("verification",None)
+                metadata.pop("review",None)
                 metadata.update(updated=store._timestamp(), validation="待独立验证", restored_from=old["version"])
                 if external:
                     if not packages.intact(store,metadata):
@@ -387,14 +388,19 @@ def change_skill(store, session, body):
         store.access_event("skill", detail=str(mid))
 
 
-def skill_tool(store, question, registry, used, offered=None, *, session=None, loaded=None):
-    """Expose only eligible summaries, then individually verify each requested version and page."""
+def eligible_skills(store, registry, rows):
+    """Filter a scoped snapshot without disclosing ineligible methods."""
     available = set(registry)
+    for row in rows:
+        if set(json.loads(row["tools"])).issubset(available) and source_available(store,row):
+            yield row
+
+
+def rank_skills(question, rows):
+    """Rank eligible methods in the same order for Runtime and paired validation."""
     eligible, direct, documents = {}, [], []
     query = question.casefold()
-    for row in method_rows(store, session, active=True):
-        if not set(json.loads(row["tools"])).issubset(available) or not source_available(store,row):
-            continue
+    for row in rows:
         meta = json.loads(row["metadata"])
         summary = " ".join([row["terms"],meta.get("description",""),meta.get("conditions","")])
         eligible[row["id"]] = row
@@ -406,8 +412,16 @@ def skill_tool(store, question, registry, used, offered=None, *, session=None, l
         if hits:
             direct.append((max(map(len,hits)),len(hits),row["id"]))
     order = [key for _,_,key in sorted(direct,reverse=True)]
-    order.extend(rank_text(question,documents))
-    matched = {str(k):eligible[k] for k in list(dict.fromkeys(order))[:3]}
+    # Exact hits are ordered first, so a full menu cannot change after fusion.
+    if len(order) < min(3, len(eligible)):
+        order.extend(rank_text(question,documents))
+    return {str(k):eligible[k] for k in list(dict.fromkeys(order))[:3]}
+
+
+def skill_tool(store, question, registry, used, offered=None, *, session=None, loaded=None):
+    """Expose only eligible summaries, then individually verify each requested version and page."""
+    rows = method_rows(store, session, active=True)
+    matched = rank_skills(question, eligible_skills(store, registry, rows))
     if not matched:
         return {}
     if offered is not None:

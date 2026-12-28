@@ -342,6 +342,7 @@ class Store:
         self.db.execute("UPDATE turns SET run_id=?, memory_extraction=? WHERE session=? AND turn_id=?",
                         (run_id, extraction, session, turn_id))
         self.append_turn_event(session, turn_id, "turn_finished", {"run_id": run_id, "stop_reason": result.stop_reason})
+        return run_id
 
     def register_candidates(self, session, turn_id, extraction, *, bases=None):
         for ordinal, item in enumerate(extraction.get("candidates", [])):
